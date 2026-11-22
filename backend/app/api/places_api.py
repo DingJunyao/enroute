@@ -1,0 +1,84 @@
+"""地点 CRUD 与 POI 搜索代理。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Place
+from ..schemas import PlaceIn
+from ..services import config_service
+from ..services.providers import factory
+from ..services.providers.base import ProviderError
+
+router = APIRouter(prefix="/api/places", tags=["places"])
+
+
+@router.get("")
+def list_places(db: Session = Depends(get_db)):
+    return [dict(
+        id=p.id, name=p.name, address=p.address, notes=p.notes,
+        lng=p.lng, lat=p.lat,
+    ) for p in db.scalars(select(Place).order_by(Place.id))]
+
+
+@router.post("")
+def create_place(body: PlaceIn, db: Session = Depends(get_db)):
+    place = Place(name=body.name.strip(), address=body.address.strip(), notes=body.notes,
+                  lng=body.lng, lat=body.lat)
+    db.add(place)
+    db.commit()
+    db.refresh(place)
+    return {"id": place.id}
+
+
+@router.put("/{place_id}")
+def update_place(place_id: int, body: PlaceIn, db: Session = Depends(get_db)):
+    place = db.get(Place, place_id)
+    if place is None:
+        raise HTTPException(status_code=404, detail="地点不存在")
+    place.name = body.name.strip()
+    place.address = body.address.strip()
+    place.notes = body.notes
+    place.lng = body.lng
+    place.lat = body.lat
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/{place_id}")
+def delete_place(place_id: int, db: Session = Depends(get_db)):
+    place = db.get(Place, place_id)
+    if place is None:
+        raise HTTPException(status_code=404, detail="地点不存在")
+    db.delete(place)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/search")
+async def search_places(
+    q: str,
+    city: str | None = None,
+    lng: float | None = None,
+    lat: float | None = None,
+    provider: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """POI 搜索（走所选或默认服务商）。"""
+    cfg = config_service.get_providers_cfg(db)
+    defaults = config_service.get_defaults(db)
+    pid = provider or defaults.get("routing_provider") or "auto"
+    try:
+        p = factory.resolve(pid, cfg)
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not p.capabilities.poi_search:
+        raise HTTPException(status_code=400, detail=f"{p.label} 不支持 POI 搜索")
+    try:
+        results = await p.poi_search(q, city=city or defaults.get("city") or None,
+                                     near=(lng, lat) if (lng is not None and lat is not None) else None)
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"provider": p.id, "results": results}
