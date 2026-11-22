@@ -12,12 +12,25 @@ PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
 }
 AUTO_CHAIN = ["amap", "baidu", "tencent"]
 
+# 实例缓存：同一凭据复用同一实例，保证 QPS 限速器跨请求生效
+_INSTANCE_CACHE: dict[str, BaseProvider] = {}
+
 
 def create(provider_id: str, providers_cfg: dict | None) -> BaseProvider:
     cls = PROVIDER_CLASSES.get(provider_id)
     if cls is None:
         raise ProviderError(provider_id, f"未知服务商 {provider_id}")
-    return cls(((providers_cfg or {}).get(provider_id) or {}))
+    creds = (providers_cfg or {}).get(provider_id) or {}
+    cache_key = provider_id + "|" + "|".join(f"{k}={v}" for k, v in sorted(creds.items()))
+    inst = _INSTANCE_CACHE.get(cache_key)
+    if inst is None:
+        inst = cls(creds)
+        _INSTANCE_CACHE[cache_key] = inst
+        # 防止缓存无限增长（换 key 场景）
+        if len(_INSTANCE_CACHE) > 16:
+            _INSTANCE_CACHE.clear()
+            _INSTANCE_CACHE[cache_key] = inst
+    return inst
 
 
 def resolve(requested: str | None, providers_cfg: dict | None) -> BaseProvider:

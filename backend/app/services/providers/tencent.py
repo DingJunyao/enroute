@@ -22,6 +22,7 @@ class TencentProvider(BaseProvider):
     jsapi_fields = ["jsapi_key"]
     capabilities = Capabilities(geocode=True, poi_search=True)
     concurrency = 4
+    qps = 4
 
     DRIVING = "https://apis.map.qq.com/ws/direction/v1/driving/"
     GEOCODE = "https://apis.map.qq.com/ws/geocoder/v1/"

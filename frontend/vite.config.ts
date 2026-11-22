@@ -11,6 +11,8 @@ export default defineConfig({
     Components({ resolvers: [ElementPlusResolver()] }),
   ],
   server: {
+    host: true, // 监听 0.0.0.0，允许局域网访问
+    allowedHosts: true,
     port: 5173,
     proxy: {
       '/api': { target: 'http://127.0.0.1:8000', changeOrigin: true },

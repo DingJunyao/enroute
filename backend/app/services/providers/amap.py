@@ -25,7 +25,8 @@ class AmapProvider(BaseProvider):
     capabilities = Capabilities(
         realtime_traffic=True, toll_amount=True, toll_distance=True, geocode=True, poi_search=True
     )
-    concurrency = 6
+    concurrency = 4
+    qps = 3  # 个人 key 限流档（CUQPS_HAS_EXCEEDED_THE_LIMIT 实测）
 
     DRIVING = "https://restapi.amap.com/v5/direction/driving"
     GEOCODE = "https://restapi.amap.com/v5/geocode/geo"
@@ -33,6 +34,16 @@ class AmapProvider(BaseProvider):
     POI = "https://restapi.amap.com/v3/place/text"
 
     STRATEGY = {"time": 32, "distance": 2, "cost": 36, "realtime": 33}
+
+    async def _get_json_retry(self, url: str, params: dict) -> dict:
+        """限流（10021）时退避重试一次。"""
+        try:
+            return await self._get_json(url, params)
+        except ProviderError as exc:
+            if "10021" not in str(exc):
+                raise
+        await asyncio.sleep(0.8)
+        return await self._get_json(url, params)
 
     async def route(
         self,
@@ -49,28 +60,28 @@ class AmapProvider(BaseProvider):
             "origin": _fmt(origin),
             "destination": _fmt(dest),
             "strategy": self.STRATEGY["realtime"] if realtime else self.STRATEGY.get(policy, 32),
-            "show_fields": "cost",
-            "extensions": "base",
+            "show_fields": "cost,polyline",
         }
         if waypoints:
             params["waypoints"] = ";".join(_fmt(w) for w in waypoints)
 
         if limiter:
             async with limiter:
-                data = await self._get_json(self.DRIVING, params)
+                data = await self._get_json_retry(self.DRIVING, params)
         else:
-            data = await self._get_json(self.DRIVING, params)
+            data = await self._get_json_retry(self.DRIVING, params)
 
         if str(data.get("status")) != "1":
             raise ProviderError(self.id, f"{data.get('info')} (infocode={data.get('infocode')})")
-        routes = data.get("routes") or []
-        if not routes:
+        # v5 与 v3 结构均为 route.paths[]（v5 无 routes 字段）
+        paths = (data.get("route") or {}).get("paths") or []
+        if not paths:
             raise ProviderError(self.id, "未返回路线")
-        r = routes[0]
+        r = paths[0]
 
         distance_m = _to_int(r.get("distance"))
         duration_s = 0
-        toll_yuan = 0.0
+        toll_yuan: float | None = None
         toll_distance_m = 0
         path: list[list[float]] = []
 
@@ -94,8 +105,8 @@ class AmapProvider(BaseProvider):
                             pass
             if duration_s == 0:
                 duration_s += _to_int((step.get("cost") or {}).get("duration"))
-            if not route_cost:
-                toll_yuan += _to_float((step.get("cost") or {}).get("tolls"))
+            if route_cost.get("tolls") is None:
+                toll_yuan = (toll_yuan or 0.0) + _to_float((step.get("cost") or {}).get("tolls"))
                 toll_distance_m += _to_int((step.get("cost") or {}).get("toll_distance"))
 
         if distance_m <= 0 and path:
@@ -106,7 +117,7 @@ class AmapProvider(BaseProvider):
         return {
             "distance_m": distance_m,
             "duration_s": duration_s,
-            "toll_yuan": toll_yuan if self.capabilities.toll_amount and toll_yuan > 0 else (0.0 if toll_yuan > 0 else None),
+            "toll_yuan": toll_yuan,
             "toll_distance_m": toll_distance_m or None,
             "path": path,
             "provider": self.id,
@@ -138,7 +149,7 @@ class AmapProvider(BaseProvider):
             params["city"] = city
         if near:
             params["location"] = _fmt(near)
-        data = await self._get_json(self.POI, params)
+        data = await self._get_json_retry(self.POI, params)
         if str(data.get("status")) != "1":
             raise ProviderError(self.id, f"{data.get('info')} (infocode={data.get('infocode')})")
         out = []

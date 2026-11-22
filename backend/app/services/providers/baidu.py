@@ -24,6 +24,7 @@ class BaiduProvider(BaseProvider):
         realtime_traffic=False, toll_amount=False, toll_distance=True, geocode=True, poi_search=True
     )
     concurrency = 4
+    qps = 5
 
     DRIVING = "https://api.map.baidu.com/direction/v2/driving"
     GEOCODE = "https://api.map.baidu.com/geocoder/v2/"
@@ -44,7 +45,6 @@ class BaiduProvider(BaseProvider):
             "origin": f"{origin[1]:.6f},{origin[0]:.6f}",
             "destination": f"{dest[1]:.6f},{dest[0]:.6f}",
             "coord_type": "gcj02",
-            "ret_coordtype": "gcj02ll",
             "extensions_info": "1",
         }
         if waypoints:
@@ -81,6 +81,9 @@ class BaiduProvider(BaseProvider):
                 duration_s += _to_int(step.get("duration"))
         if not path:
             path = [[origin[0], origin[1]], [dest[0], dest[1]]]
+
+        # 方向 API 输出固定 BD09（不支持 ret_coordtype），转回 GCJ02 统一口径
+        path = [[*bd09_to_gcj02(lng, lat)] for lng, lat in path]
 
         return {
             "distance_m": distance_m,

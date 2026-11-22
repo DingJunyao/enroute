@@ -22,6 +22,28 @@ class ProviderError(RuntimeError):
         super().__init__(f"[{provider}] {message}")
 
 
+class RateLimiter:
+    """按 QPS 匀速放行请求（个人开发者 key 普遍限流 3~5 QPS）。"""
+
+    def __init__(self, qps: float):
+        self.interval = 1.0 / qps if qps > 0 else 0.0
+        self._last = 0.0
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        if self.interval <= 0:
+            return
+        async with self._lock:
+            import time as _time
+
+            now = _time.monotonic()
+            wait = self._last + self.interval - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+                now = _time.monotonic()
+            self._last = now
+
+
 @dataclass
 class Capabilities:
     realtime_traffic: bool = False  # 支持实时路况
@@ -39,11 +61,13 @@ class BaseProvider:
     jsapi_fields: list[str] = []      # 前端显示引擎凭据字段
     capabilities = Capabilities()
     concurrency = 4
+    qps = 0  # 0 = 不限速
     request_timeout = 15.0
 
     def __init__(self, creds: dict | None = None):
         self.creds = dict(creds or {})
         self._client: httpx.AsyncClient | None = None
+        self._limiter = RateLimiter(self.qps) if self.qps > 0 else None
 
     @property
     def ready(self) -> bool:
@@ -59,6 +83,8 @@ class BaseProvider:
             await self._client.aclose()
 
     async def _get_json(self, url: str, params: dict) -> dict:
+        if self._limiter:
+            await self._limiter.acquire()
         client = await self._http()
         try:
             resp = await client.get(url, params={k: v for k, v in params.items() if v is not None})

@@ -20,12 +20,14 @@
 
 路径规划、地理编码、POI 搜索走统一 Provider 抽象层，**内部统一 GCJ02 坐标口径**。任一服务商的 Web 服务凭据就绪即出真实数据；全未配置时进入**演示模式**（直线估算，界面明确标注），可完整体验全部流程。
 
-| 服务商 | 实时路况 | 高速费 | POI 搜索 | 规划并发 | Web 服务凭据 |
+| 服务商 | 实时路况 | 高速费 | POI 搜索 | QPS 限速 | Web 服务凭据 |
 |---|---|---|---|---|---|
-| 高德 | ✓ | ✓ 金额 | ✓ | 6 | `ws_key`（v5 direction/driving） |
-| 百度 | 部分 | 收费里程估算 | ✓ | 4 | `ws_ak`（direction/v2，需配 IP 白名单） |
-| 腾讯 | — | —（时段系数补） | ✓ | 4 | `ws_key`（direction/v1） |
+| 高德 | ✓ | ✓ 金额 | ✓ | 3（实测个人 key 档） | `ws_key`（v5 direction/driving） |
+| 百度 | 部分 | 收费里程估算 | ✓ | 5 | `ws_ak`（direction/v2，需配 IP 白名单） |
+| 腾讯 | — | —（时段系数补） | ✓ | 4 | `ws_key`（direction/v1，**需在控制台开启 WebServiceAPI**） |
 | 演示 | — | 本地估算 | — | — | 无需 |
+
+> 个人开发者 key 普遍限流 3~5 QPS：内置了按 QPS 匀速发请求 + 限流退避重试，一次可达性分析（48 次规划）约 20 秒完成，结果持久化后不再调用。
 
 凭据字段里的 **JSAPI key 仅用于前端地图显示**（可选引擎），与规划数据解耦。
 
@@ -76,13 +78,22 @@ frontend/                   Vue 3 + Vite 5 + TypeScript + Element Plus + Pinia +
 # 后端（首次 uv sync 自动装依赖）
 cd backend
 uv sync
-uv run uvicorn app.main:app --port 8000
+uv run uvicorn app.main:app --port 8000   # 默认监听 0.0.0.0
 
 # 前端
 cd frontend
 npm install
-npm run dev        # http://localhost:5173（/api 代理到 8000）
+npm run dev        # 默认 host: true，局域网可访问
 ```
+
+### 局域网访问
+
+- 前端已配置 `server.host: true`：局域网设备访问 `http://<本机IP>:5173` 即可，页面内 `/api` 由 vite 代理转发到本机后端，**后端无需对局域网开放**（服务商 key 不出本机更安全）
+- 后端默认也监听 `0.0.0.0`（可用环境变量 `ENROUTE_HOST=127.0.0.1` 收回），如需直连 `:8000` 而 macOS 防火墙拦截了 python，点系统弹窗「允许」，或执行：
+  ```bash
+  sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(pwd)/backend/.venv/bin/python" --unblockapp
+  ```
+- 查看本机局域网 IP：`ipconfig getifaddr en0`
 
 测试与构建：
 

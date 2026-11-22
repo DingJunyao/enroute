@@ -16,8 +16,9 @@ app = FastAPI(title="顺路罗盘 EnRoute", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_credentials=True,
+    # 局域网工具：无 Cookie 凭据，放行任意来源（生产部署请收紧）
+    allow_origins=["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
