@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useConfigStore } from '../stores/config'
-import { POLICY_LABELS } from '../utils/format'
 
 const config = useConfigStore()
 
@@ -19,8 +18,12 @@ const providerTag = computed(() => (config.effective.is_demo ? 'warning' : 'succ
 <template>
   <div style="display: flex; align-items: center; gap: 8px">
     <el-tag v-if="config.effective.is_demo" type="warning" effect="plain" size="small">
-      {{ providerLabel }} · 在设置页填入服务商 key 后出真实数据
+      <span class="badge-short">演示模式</span>
+      <span class="badge-long">演示模式（估算数据）· 在设置页填入服务商 key 后出真实数据</span>
     </el-tag>
-    <el-tag v-else :type="providerTag" effect="plain" size="small">{{ providerLabel }}</el-tag>
+    <el-tag v-else :type="providerTag" effect="plain" size="small" class="badge-real">
+      <span class="badge-short">{{ providerLabel.replace('数据源：', '') }}</span>
+      <span class="badge-long">{{ providerLabel }}</span>
+    </el-tag>
   </div>
 </template>

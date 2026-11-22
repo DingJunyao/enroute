@@ -67,6 +67,10 @@ html, body, #app {
 
 .demo-banner { padding: 6px 0 0; }
 
+/* ProviderBadge 响应式文案：桌面长文案，移动端短文案 */
+.badge-short { display: none; }
+.badge-long { display: inline; }
+
 /* 非模态对话框（配合地图点选）：包装层穿透点击，仅对话框本体可交互 */
 .el-overlay,
 .el-overlay-dialog {
@@ -77,4 +81,64 @@ html, body, #app {
 .el-overlay-dialog .el-dialog,
 .el-overlay .el-message-box {
   pointer-events: auto !important;
+}
+
+/* ============ 移动端适配（<768px） ============ */
+@media (max-width: 768px) {
+  .app-header {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 12px 0;
+    row-gap: 0;
+  }
+  .brand { font-size: 15px; }
+  .app-header > div:last-child {
+    order: 1;
+    margin-left: auto;
+    overflow: hidden;
+  }
+  .app-header > div:last-child .el-tag { height: auto; padding: 2px 6px; font-size: 10px; white-space: nowrap; }
+  .badge-long { display: none; }
+  .badge-short { display: inline; }
+  .nav {
+    order: 10;
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    overflow-x: auto;
+  }
+  .nav .el-menu-item { padding: 0 12px !important; height: 44px; line-height: 44px; }
+  .app-main { overflow-y: auto; padding: 8px; -webkit-overflow-scrolling: touch; }
+
+  /* 侧栏/地图由并排改为上下堆叠 */
+  .view-shell { flex-direction: column; height: auto; min-height: 100%; }
+  .view-side { width: 100%; overflow: visible; flex: none; }
+  .view-map { flex: none; height: 58vh; min-height: 380px; }
+  .map-box .leaflet-container { height: 100%; }
+
+  .map-tip { left: 44px; top: 54px !important; right: 8px; max-width: none; font-size: 12px; padding: 6px 10px; }
+  .map-toolbar { left: 44px !important; right: auto !important; top: 8px !important; }
+  .map-toolbar .el-select { width: 108px !important; }
+  .legend { right: 8px; bottom: 16px; padding: 6px 8px; font-size: 11px; max-width: 42vw; }
+
+  /* 对话框全宽 */
+  .el-dialog { width: 94vw !important; max-width: 94vw !important; margin: 6vh auto 4vh !important; }
+  .el-dialog .el-dialog__body { padding: 12px 14px; max-height: 62vh; overflow-y: auto; }
+
+  .field-row { flex-wrap: wrap; }
+  .field-label { width: 64px; font-size: 12px; }
+  .search-line, .coord-line { padding-left: 72px !important; }
+  .poi-list { left: 72px !important; width: calc(100% - 72px) !important; }
+
+  /* 结果表格横向滚动 */
+  .result-table { overflow-x: auto; }
+  .result-table table { min-width: 640px; }
+  .compare-panel { max-height: 52% !important; padding-bottom: 4px; }
+  .best-banner { font-size: 12px; }
+
+  /* 时段系数编辑器换行密度 */
+  .factor-cells { grid-template-columns: repeat(8, 1fr) !important; }
+  .factor-label { width: 36px !important; }
+
+  .history-label { padding-right: 96px !important; font-size: 12px; }
+  .place-card .place-row { gap: 4px; }
 }
