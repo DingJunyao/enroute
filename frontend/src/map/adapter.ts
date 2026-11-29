@@ -25,10 +25,17 @@ export interface PolygonOpts {
   opacity?: number
 }
 
+export interface LabelOpts {
+  text?: string
+  color?: string
+}
+
 export type OverlaySpec =
   | { kind: 'marker'; group: string; id: string; pos: LngLat; opts?: MarkerOpts }
+  | { kind: 'label'; group: string; id: string; pos: LngLat; opts?: LabelOpts }
   | { kind: 'polyline'; group: string; id: string; points: LngLat[]; opts?: PolyOpts }
-  | { kind: 'polygon'; group: string; id: string; points: LngLat[]; opts?: PolygonOpts }
+  /** holes：内环（挖空），用于绘制等值线的色带，避免同心多边形填充叠加 */
+  | { kind: 'polygon'; group: string; id: string; points: LngLat[]; holes?: LngLat[][]; opts?: PolygonOpts }
 
 export interface MapAdapter {
   engine: 'leaflet' | 'amap'
@@ -38,7 +45,12 @@ export interface MapAdapter {
   getCenter(): LngLat
   getZoom(): number
   fitPoints(points: LngLat[], maxZoom?: number): void
+  /** 容器尺寸变化后让引擎重新计算视口（如进入/退出全屏） */
+  resize(): void
   /** 全量渲染（覆盖式） */
   renderAll(specs: OverlaySpec[]): void
   onClick(cb: (pos: LngLat) => void): void
+  /** 鼠标移动：坐标 + 容器内像素位置（用于悬停读数） */
+  onMouseMove(cb: (pos: LngLat, pixel: { x: number; y: number }) => void): void
+  onMouseOut(cb: () => void): void
 }

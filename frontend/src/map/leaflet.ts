@@ -16,6 +16,8 @@ export class LeafletAdapter implements MapAdapter {
   private tileLayers: L.TileLayer[] = []
   private overlays: L.Layer[] = []
   private clickCb: ((pos: LngLat) => void) | null = null
+  private moveCb: ((pos: LngLat, pixel: { x: number; y: number }) => void) | null = null
+  private outCb: (() => void) | null = null
   private source: TileSource
   private tk = ''
   private lastCenter: LngLat = { lng: 116.397428, lat: 39.90923 }
@@ -51,6 +53,12 @@ export class LeafletAdapter implements MapAdapter {
       const c = this.source.toCanonical(e.latlng.lng, e.latlng.lat)
       this.clickCb({ lng: c[0], lat: c[1] })
     })
+    this.map.on('mousemove', (e: L.LeafletMouseEvent) => {
+      if (!this.moveCb) return
+      const c = this.source.toCanonical(e.latlng.lng, e.latlng.lat)
+      this.moveCb({ lng: c[0], lat: c[1] }, { x: e.containerPoint.x, y: e.containerPoint.y })
+    })
+    this.map.on('mouseout', () => this.outCb?.())
     // 容器尺寸变化时校正（视图切换/侧栏宽度变化后避免瓦片残缺）
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -120,8 +128,20 @@ export class LeafletAdapter implements MapAdapter {
     this.map.fitBounds(bounds, { padding: [40, 40], maxZoom })
   }
 
+  resize() {
+    this.map?.invalidateSize()
+  }
+
   onClick(cb: (pos: LngLat) => void) {
     this.clickCb = cb
+  }
+
+  onMouseMove(cb: (pos: LngLat, pixel: { x: number; y: number }) => void) {
+    this.moveCb = cb
+  }
+
+  onMouseOut(cb: () => void) {
+    this.outCb = cb
   }
 
   renderAll(specs: OverlaySpec[]) {
@@ -154,6 +174,17 @@ export class LeafletAdapter implements MapAdapter {
       }
       return marker
     }
+    if (spec.kind === 'label') {
+      const d = src.toDisplay(spec.pos.lng, spec.pos.lat)
+      const color = spec.opts?.color || '#409eff'
+      const text = spec.opts?.text || ''
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="contour-label" style="--cl:${color}">${text}</div>`,
+        iconSize: [0, 0],
+      })
+      return L.marker([d[1], d[0]], { icon, interactive: false })
+    }
     if (spec.kind === 'polyline') {
       const pts = spec.points.map((p) => {
         const d = src.toDisplay(p.lng, p.lat)
@@ -166,12 +197,14 @@ export class LeafletAdapter implements MapAdapter {
         dashArray: spec.opts?.dashArray ?? undefined,
       })
     }
-    // polygon
-    const pts = spec.points.map((p) => {
-      const d = src.toDisplay(p.lng, p.lat)
-      return [d[1], d[0]] as L.LatLngExpression
-    })
-    return L.polygon(pts, {
+    // polygon：首环为外环，其余为内环（挖空）
+    const toLatLngs = (ring: LngLat[]) =>
+      ring.map((p) => {
+        const d = src.toDisplay(p.lng, p.lat)
+        return [d[1], d[0]] as L.LatLngExpression
+      })
+    const rings = [spec.points, ...(spec.holes ?? [])].map(toLatLngs)
+    return L.polygon(rings, {
       color: spec.opts?.color || '#409eff',
       fillColor: spec.opts?.fillColor || '#409eff',
       fillOpacity: spec.opts?.fillOpacity ?? 0.2,

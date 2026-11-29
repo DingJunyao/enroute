@@ -63,6 +63,11 @@ class BaseProvider:
     concurrency = 4
     qps = 0  # 0 = 不限速
     request_timeout = 15.0
+    supports_avoid = False  # 是否支持避开收费/轮渡/高速的条件选路
+    # 限流报错特征（infocode / 文本片段，小写匹配）：
+    # 高德 CUQPS/QPS_HAS_EXCEEDED_THE_LIMIT 对应 10011/10019/10020/10021；
+    # 百度/腾讯的超限文案含「并发」/「QPS」。
+    rate_limit_markers: tuple[str, ...] = ("10011", "10019", "10020", "10021", "cuqps", "qps", "并发")
 
     def __init__(self, creds: dict | None = None):
         self.creds = dict(creds or {})
@@ -93,6 +98,24 @@ class BaseProvider:
         except httpx.HTTPError as exc:
             raise ProviderError(self.id, f"网络请求失败: {exc}") from exc
 
+    def _is_rate_limit(self, exc: ProviderError) -> bool:
+        text = str(exc).lower()
+        return any(marker in text for marker in self.rate_limit_markers)
+
+    async def _get_json_retry(self, url: str, params: dict, attempts: int = 3) -> dict:
+        """限流（QPS/并发超限，如 CUQPS_HAS_EXCEEDED_THE_LIMIT）时指数退避重试。
+
+        服务商侧的限流窗口与本地限速器难以逐一对齐，突发对比请求时可能
+        偶发命中；重试会再次经过本地限速器排队，通常第二次即成功。
+        """
+        for i in range(attempts):
+            try:
+                return await self._get_json(url, params)
+            except ProviderError as exc:
+                if not self._is_rate_limit(exc) or i == attempts - 1:
+                    raise
+                await asyncio.sleep(0.8 * 2 ** i)
+
     # ---- 统一接口 ----
 
     async def route(
@@ -103,9 +126,17 @@ class BaseProvider:
         waypoints: list[LngLat] | None = None,
         policy: str = "time",
         realtime: bool = False,
+        include_traffic: bool = False,
+        avoid_tolls: bool = False,
+        avoid_ferry: bool = False,
+        avoid_highway: bool = False,
         limiter: asyncio.Semaphore | None = None,
     ) -> dict:
-        """驾车路线。返回 {distance_m, duration_s(静态), toll_yuan?, toll_distance_m?, path[[lng,lat]...]}"""
+        """驾车路线。返回 {distance_m, duration_s(静态), toll_yuan?, toll_distance_m?, path[[lng,lat]...]}
+
+        include_traffic=True 表示「现在出发」，即使耗时不用实时策略，也请服务商
+        附带当前路况段（用于路线着色）；是否返回由服务商能力决定。
+        """
         raise NotImplementedError
 
     async def geocode(self, query: str, city: str | None = None) -> list[dict]:

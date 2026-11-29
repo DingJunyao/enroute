@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 class Job:
     id: str
     type: str
+    owner_id: int = 0  # 发起任务的登录用户，查询时校验归属
     status: str = "running"  # running | done | error
     progress: float = 0.0
     result: dict | None = None
@@ -23,8 +24,8 @@ JOBS: dict[str, Job] = {}
 MAX_KEEP = 200
 
 
-def create_job(job_type: str) -> Job:
-    job = Job(id=uuid.uuid4().hex[:16], type=job_type)
+def create_job(job_type: str, owner_id: int = 0) -> Job:
+    job = Job(id=uuid.uuid4().hex[:16], type=job_type, owner_id=owner_id)
     JOBS[job.id] = job
     # 控制内存：仅保留最近 MAX_KEEP 个
     if len(JOBS) > MAX_KEEP:

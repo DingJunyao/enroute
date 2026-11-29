@@ -30,6 +30,9 @@ class BaiduProvider(BaseProvider):
     GEOCODE = "https://api.map.baidu.com/geocoder/v2/"
     POI = "https://api.map.baidu.com/place/v2/search"
 
+    # tactics：0 默认 / 12 距离优先 / 13 时间优先 / 6 少收费
+    TACTICS = {"time": 13, "distance": 12, "cost": 6}
+
     async def route(
         self,
         origin: LngLat,
@@ -38,6 +41,10 @@ class BaiduProvider(BaseProvider):
         waypoints: list[LngLat] | None = None,
         policy: str = "time",
         realtime: bool = False,
+        include_traffic: bool = False,
+        avoid_tolls: bool = False,
+        avoid_ferry: bool = False,
+        avoid_highway: bool = False,
         limiter: asyncio.Semaphore | None = None,
     ) -> dict:
         params = {
@@ -46,15 +53,16 @@ class BaiduProvider(BaseProvider):
             "destination": f"{dest[1]:.6f},{dest[0]:.6f}",
             "coord_type": "gcj02",
             "extensions_info": "1",
+            "tactics": self.TACTICS.get(policy, 13),
         }
         if waypoints:
             params["waypoints"] = "|".join(f"{w[1]:.6f},{w[0]:.6f}" for w in waypoints)
 
         if limiter:
             async with limiter:
-                data = await self._get_json(self.DRIVING, params)
+                data = await self._get_json_retry(self.DRIVING, params)
         else:
-            data = await self._get_json(self.DRIVING, params)
+            data = await self._get_json_retry(self.DRIVING, params)
 
         status = data.get("status")
         if status != 0:
@@ -104,7 +112,7 @@ class BaiduProvider(BaseProvider):
         }
         if city:
             params["city"] = city
-        data = await self._get_json(self.GEOCODE, params)
+        data = await self._get_json_retry(self.GEOCODE, params)
         if data.get("status") != 0:
             raise ProviderError(self.id, f"{data.get('message')} (status={data.get('status')})")
         loc = ((data.get("result") or {}).get("location")) or {}
@@ -123,7 +131,7 @@ class BaiduProvider(BaseProvider):
             "coord_type": "gcj02",
             "output": "json",
         }
-        data = await self._get_json(self.GEOCODE, params)
+        data = await self._get_json_retry(self.GEOCODE, params)
         if data.get("status") != 0:
             return None
         return {"formatted": ((data.get("result") or {}).get("formatted_address")) or ""}
@@ -144,7 +152,7 @@ class BaiduProvider(BaseProvider):
             params["region"] = city
         else:
             raise ProviderError(self.id, "POI 搜索需要城市或附近坐标")
-        data = await self._get_json(self.POI, params)
+        data = await self._get_json_retry(self.POI, params)
         if data.get("status") != 0:
             raise ProviderError(self.id, f"{data.get('message')} (status={data.get('status')})")
         out = []

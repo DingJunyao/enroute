@@ -28,6 +28,10 @@ class TencentProvider(BaseProvider):
     GEOCODE = "https://apis.map.qq.com/ws/geocoder/v1/"
     POI = "https://apis.map.qq.com/ws/place/v1/search"
 
+    # policy 为策略 + 偏好的组合：LEAST_TIME 默认实时最快，SHORT_DISTANCE 距离最短，
+    # LEAST_FEE 是偏好参数，需与 LEAST_TIME 组合使用。
+    POLICY = {"time": "LEAST_TIME", "distance": "SHORT_DISTANCE", "cost": "LEAST_TIME,LEAST_FEE"}
+
     async def route(
         self,
         origin: LngLat,
@@ -36,21 +40,26 @@ class TencentProvider(BaseProvider):
         waypoints: list[LngLat] | None = None,
         policy: str = "time",
         realtime: bool = False,
+        include_traffic: bool = False,
+        avoid_tolls: bool = False,
+        avoid_ferry: bool = False,
+        avoid_highway: bool = False,
         limiter: asyncio.Semaphore | None = None,
     ) -> dict:
         params = {
             "key": self.creds.get("ws_key"),
             "from": f"{origin[1]:.6f},{origin[0]:.6f}",
             "to": f"{dest[1]:.6f},{dest[0]:.6f}",
+            "policy": self.POLICY.get(policy, "LEAST_TIME"),
         }
         if waypoints:
             params["waypoints"] = ";".join(f"{w[1]:.6f},{w[0]:.6f}" for w in waypoints)
 
         if limiter:
             async with limiter:
-                data = await self._get_json(self.DRIVING, params)
+                data = await self._get_json_retry(self.DRIVING, params)
         else:
-            data = await self._get_json(self.DRIVING, params)
+            data = await self._get_json_retry(self.DRIVING, params)
 
         if data.get("status") != 0:
             raise ProviderError(self.id, f"{data.get('message')} (status={data.get('status')})")
@@ -104,7 +113,7 @@ class TencentProvider(BaseProvider):
         params = {"key": self.creds.get("ws_key"), "address": query}
         if city:
             params["region"] = city
-        data = await self._get_json(self.GEOCODE, params)
+        data = await self._get_json_retry(self.GEOCODE, params)
         if data.get("status") != 0:
             raise ProviderError(self.id, f"{data.get('message')} (status={data.get('status')})")
         loc = ((data.get("result") or {}).get("location")) or {}
@@ -113,7 +122,7 @@ class TencentProvider(BaseProvider):
         return [{"name": query, "address": query, "lng": loc.get("lng"), "lat": loc.get("lat")}]
 
     async def reverse_geocode(self, lng: float, lat: float) -> dict | None:
-        data = await self._get_json(
+        data = await self._get_json_retry(
             self.GEOCODE,
             {"key": self.creds.get("ws_key"), "location": f"{lat:.6f},{lng:.6f}", "get_poi": 0},
         )
@@ -128,7 +137,7 @@ class TencentProvider(BaseProvider):
             params["boundary"] = f"nearby({near[1]:.6f},{near[0]:.6f},{radius},1)"
         else:
             params["boundary"] = f"region({city or '北京'},0)"
-        data = await self._get_json(self.POI, params)
+        data = await self._get_json_retry(self.POI, params)
         if data.get("status") != 0:
             raise ProviderError(self.id, f"{data.get('message')} (status={data.get('status')})")
         out = []

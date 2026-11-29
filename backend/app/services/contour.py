@@ -1,8 +1,9 @@
 """Marching Squares 等值线提取。
 
 针对极坐标网格（角度方向周期环绕、半径方向有限）做了两点处理：
-1. 外圈向外补一圈「虚拟环」，值取自然外推与 level×0.9 的较小者，
-   使任意等值线必然在网格内部闭合（相当于把等时圈裁剪在采样半径附近）；
+1. 外圈向外补一行「虚拟环」：位置按等半径步长外推，值按径向自然外推。
+   不做「压到 level 以下」的钳制——否则每一档阈值都会在采样半径处
+   凭空多出一圈整圆，多层叠加后既盖住地图又失去颜色区分。
 2. 角度方向按周期处理（i±1 取模）。
 """
 from __future__ import annotations
@@ -54,8 +55,12 @@ def _chain_loops(segments: list[tuple[_Point, _Point]]) -> list[list[_Point]]:
     return loops
 
 
-def _simplify(points: list[_Point], tol_deg: float = 3e-4) -> list[_Point]:
-    """Douglas-Peucker 简化（环形点列，首尾相同）。"""
+def _simplify(points: list[_Point], tol_deg: float = 1e-4) -> list[_Point]:
+    """Douglas-Peucker 简化（环形点列，首尾相同）。
+
+    容差取 ~11m：此前的 3e-4（~33m）恰好等于大半径处 2.5° 弦的弓高，
+    会把加密后的点重新合并成长直线段。
+    """
     if len(points) <= 5:
         return points
 
@@ -95,16 +100,17 @@ def marching_squares(values: list[list[float]], positions: list[list[_Point]], l
     if rows < 2 or cols < 3:
         return []
 
-    # 补一圈虚拟外环，保证等值线闭合
+    # 补一圈虚拟外环：位置与数值都按径向步长自然外推，
+    # 不在采样边界上凭空制造 level 穿越（避免每档阈值多出一圈伪轮廓）
     v_pad: list[float] = []
     p_pad: list[_Point] = []
     last_r = rows - 1
     prev_r = max(0, rows - 2)
     for i in range(cols):
         v_last, v_prev = values[last_r][i], values[prev_r][i]
-        extrapolated = v_last + (v_last - v_prev) * 0.5
-        v_pad.append(min(extrapolated, level * 0.9))
-        p_pad.append(positions[last_r][i])  # 位置近似沿用外环（半径差约 5%）
+        v_pad.append(v_last + (v_last - v_prev))
+        p_last, p_prev = positions[last_r][i], positions[prev_r][i]
+        p_pad.append((p_last[0] + (p_last[0] - p_prev[0]), p_last[1] + (p_last[1] - p_prev[1])))
 
     grid_v = values + [v_pad]
     grid_p = positions + [p_pad]
@@ -167,6 +173,211 @@ def marching_squares(values: list[list[float]], positions: list[list[_Point]], l
                     segments.append((left, bottom))
                     segments.append((top, right))
             elif case == 10:         # 鞍点 tr+bl
+                center = (v_tl + v_tr + v_bl + v_br) / 4
+                if center >= level:
+                    segments.append((top, right))
+                    segments.append((left, bottom))
+                else:
+                    segments.append((left, top))
+                    segments.append((bottom, right))
+
+    loops = _chain_loops(segments)
+    return [_simplify(loop) for loop in loops if len(loop) >= 4]
+
+
+def _edge_point(p1: _Point, v1: float, p2: _Point, v2: float, level: float) -> tuple[_Point, float]:
+    if v2 == v1:
+        t = 0.5
+    else:
+        t = min(1.0, max(0.0, (level - v1) / (v2 - v1)))
+    return _lerp(p1, p2, t), t
+
+
+def _chain_closed(edges: list[list[_Point]]) -> list[list[_Point]]:
+    """把多段折线边串接成闭合环（每节点度数应为 2）。
+
+    度数异常导致的开放链用首尾直线弦兜底闭合（仅影响极个别退化网格点）。
+    """
+    adj: dict[tuple[float, float], list[tuple[int, bool]]] = defaultdict(list)
+    for idx, pts in enumerate(edges):
+        adj[_key(pts[0])].append((idx, False))   # False：从 pts[0] 端接入，正向走
+        adj[_key(pts[-1])].append((idx, True))   # True：从 pts[-1] 端接入，反向走
+
+    used = [False] * len(edges)
+    loops: list[list[_Point]] = []
+    for start in range(len(edges)):
+        if used[start]:
+            continue
+        used[start] = True
+        loop = list(edges[start])
+        head = _key(loop[0])
+        cur = _key(loop[-1])
+        while cur != head:
+            nxt = None
+            for eidx, rev in adj[cur]:
+                if not used[eidx]:
+                    nxt = (eidx, rev)
+                    break
+            if nxt is None:
+                break  # 开放链：直线弦兜底闭合
+            eidx, rev = nxt
+            used[eidx] = True
+            seg = list(edges[eidx])
+            if rev:
+                seg.reverse()
+            loop.extend(seg[1:])
+            cur = _key(loop[-1])
+        loop.append(loop[0])
+        if len(loop) >= 4:
+            loops.append(loop)
+    return loops
+
+
+def marching_squares_rect_closed(
+    values: list[list[float]],
+    positions: list[list[_Point]],
+    level: float,
+) -> list[list[_Point]]:
+    """矩形网格上的 marching squares，环在网格边界处沿边界自然收口。
+
+    做法与 :func:`marching_squares` 同源：向外补一圈「值恒低于 level、
+    位置与边界节点重合」的虚拟环，于是任何跨越采样边界的等值线都会
+    在虚拟环内沿边界走线自然闭合，无需专门的边界拼接逻辑。
+    产生的环直接可用作填色多边形（外环/内环由调用方按嵌套关系判定）。
+    """
+    rows = len(values)
+    cols = len(values[0]) if rows else 0
+    if rows < 2 or cols < 2:
+        return []
+    pad = min(min(row) for row in values) - 1.0
+
+    # 外扩一圈：值恒为 pad；位置与最近的真实边界节点重合
+    # （交点插值落在重复位置上即边界节点本身，环严格贴合采样范围）
+    gv: list[list[float]] = []
+    gp: list[list[_Point]] = []
+    for j in range(rows + 2):
+        rowv: list[float] = []
+        rowp: list[_Point] = []
+        for i in range(cols + 2):
+            jj, ii = min(max(j - 1, 0), rows - 1), min(max(i - 1, 0), cols - 1)
+            inside = 0 <= j - 1 < rows and 0 <= i - 1 < cols
+            rowv.append(values[j - 1][i - 1] if inside else pad)
+            rowp.append(positions[jj][ii])
+        gv.append(rowv)
+        gp.append(rowp)
+
+    segments: list[tuple[_Point, _Point]] = []
+    pr, pc = rows + 2, cols + 2
+    for j in range(pr - 1):
+        for i in range(pc - 1):
+            v_tl, v_tr = gv[j][i], gv[j][i + 1]
+            v_bl, v_br = gv[j + 1][i], gv[j + 1][i + 1]
+            idx_tl = v_tl >= level
+            idx_tr = v_tr >= level
+            idx_bl = v_bl >= level
+            idx_br = v_br >= level
+            case = idx_tl * 8 + idx_tr * 4 + idx_br * 2 + idx_bl * 1
+            if case in (0, 15):
+                continue
+
+            top = _edge_point(gp[j][i], v_tl, gp[j][i + 1], v_tr, level)[0]
+            right = _edge_point(gp[j][i + 1], v_tr, gp[j + 1][i + 1], v_br, level)[0]
+            bottom = _edge_point(gp[j + 1][i], v_bl, gp[j + 1][i + 1], v_br, level)[0]
+            left = _edge_point(gp[j][i], v_tl, gp[j + 1][i], v_bl, level)[0]
+
+            if case in (1, 14):
+                segments.append((left, bottom))
+            elif case in (2, 13):
+                segments.append((bottom, right))
+            elif case in (3, 12):
+                segments.append((left, right))
+            elif case in (4, 11):
+                segments.append((top, right))
+            elif case in (6, 9):
+                segments.append((top, bottom))
+            elif case in (7, 8):
+                segments.append((left, top))
+            elif case == 5:
+                center = (v_tl + v_tr + v_bl + v_br) / 4
+                if center >= level:
+                    segments.append((left, top))
+                    segments.append((bottom, right))
+                else:
+                    segments.append((left, bottom))
+                    segments.append((top, right))
+            elif case == 10:
+                center = (v_tl + v_tr + v_bl + v_br) / 4
+                if center >= level:
+                    segments.append((top, right))
+                    segments.append((left, bottom))
+                else:
+                    segments.append((left, top))
+                    segments.append((bottom, right))
+
+    # 虚拟环内的退化段（两端同点）不参与串接
+    edges = [[a, b] for a, b in segments if _key(a) != _key(b)]
+    loops = _chain_closed(edges)
+    return [_simplify(loop) for loop in loops if len(loop) >= 4]
+
+
+def marching_squares_rect(
+    values: list[list[float]],
+    positions: list[list[_Point]],
+    level: float,
+) -> list[list[_Point]]:
+    """矩形（非周期）网格上的 marching squares 等值线。
+
+    values[j][i] / positions[j][i]：j=行，i=列，均为有限网格（不环绕、不外推）。
+    用于「起终点走廊」这类笛卡尔采样网格。返回若干环（经纬度点列）；
+    落在网格边界上的开曲线会被首尾相连成闭合环（沿采样边界收口）。
+    """
+    rows = len(values)
+    cols = len(values[0]) if rows else 0
+    if rows < 2 or cols < 2:
+        return []
+
+    segments: list[tuple[_Point, _Point]] = []
+    for j in range(rows - 1):
+        for i in range(cols - 1):
+            v_tl, v_tr = values[j][i], values[j][i + 1]
+            v_bl, v_br = values[j + 1][i], values[j + 1][i + 1]
+            p_tl, p_tr = positions[j][i], positions[j][i + 1]
+            p_bl, p_br = positions[j + 1][i], positions[j + 1][i + 1]
+
+            idx_tl = v_tl >= level
+            idx_tr = v_tr >= level
+            idx_bl = v_bl >= level
+            idx_br = v_br >= level
+            case = idx_tl * 8 + idx_tr * 4 + idx_br * 2 + idx_bl * 1
+            if case in (0, 15):
+                continue
+
+            top = _edge_point(p_tl, v_tl, p_tr, v_tr, level)[0]
+            right = _edge_point(p_tr, v_tr, p_br, v_br, level)[0]
+            bottom = _edge_point(p_bl, v_bl, p_br, v_br, level)[0]
+            left = _edge_point(p_tl, v_tl, p_bl, v_bl, level)[0]
+
+            if case in (1, 14):
+                segments.append((left, bottom))
+            elif case in (2, 13):
+                segments.append((bottom, right))
+            elif case in (3, 12):
+                segments.append((left, right))
+            elif case in (4, 11):
+                segments.append((top, right))
+            elif case in (6, 9):
+                segments.append((top, bottom))
+            elif case in (7, 8):
+                segments.append((left, top))
+            elif case == 5:
+                center = (v_tl + v_tr + v_bl + v_br) / 4
+                if center >= level:
+                    segments.append((left, top))
+                    segments.append((bottom, right))
+                else:
+                    segments.append((left, bottom))
+                    segments.append((top, right))
+            elif case == 10:
                 center = (v_tl + v_tr + v_bl + v_br) / 4
                 if center >= level:
                     segments.append((top, right))

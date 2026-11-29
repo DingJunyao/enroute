@@ -18,6 +18,8 @@ export interface PickedPoint {
 const props = defineProps<{
   modelValue: PickedPoint | null
   label?: string
+  /** 已确认后仍允许通过下拉/搜索/点选重新选择 */
+  allowReselect?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -45,6 +47,24 @@ function isMine() {
 }
 
 const searchAvailable = computed(() => !config.effective.is_demo && !!config.effective.routing_provider)
+
+/** 已点选/搜索得到、但不是已存地点的坐标，用一个占位值显示当前名称 */
+const CURRENT_PLACE_VALUE = -1
+
+const currentPlaceId = computed(() => {
+  const m = props.modelValue
+  if (!m || m.lng == null || m.lat == null) return undefined
+  return places.items.find((p) => p.name === m.name && p.lng === m.lng && p.lat === m.lat)?.id
+})
+
+const selectValue = computed(() => {
+  if (!props.modelValue) return undefined
+  return currentPlaceId.value ?? CURRENT_PLACE_VALUE
+})
+
+const selectablePlaces = computed(() =>
+  places.items.filter((p) => p.lng != null && p.lat != null && p.id !== currentPlaceId.value),
+)
 
 function set(v: PickedPoint | null) {
   emit('update:modelValue', v)
@@ -94,7 +114,7 @@ function startPick() {
   requestPick((lng, lat) => {
     picking.value = false
     myToken = false
-    const name = props.modelValue?.name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`
+    const name = props.modelValue?.name || `${lng.toFixed(5)}, ${lat.toFixed(5)}`
     set({ name, lng, lat })
   })
 }
@@ -109,24 +129,22 @@ function clear() {
     <div class="field-row">
       <span class="field-label">{{ label || '地点' }}</span>
       <el-select
-        v-if="modelValue"
-        :model-value="modelValue.name"
-        style="flex: 1"
-        size="small"
-        disabled
-      >
-        <el-option :label="modelValue.name" :value="modelValue.name" />
-      </el-select>
-      <el-select
-        v-else
-        placeholder="从已存地点选择"
+        :model-value="selectValue"
+        :placeholder="modelValue ? '重新选择地点' : '从已存地点选择'"
         size="small"
         style="flex: 1"
         filterable
+        :disabled="!!modelValue && !allowReselect"
         @change="(id: number) => selectPlace(id)"
       >
         <el-option
-          v-for="p in places.items.filter((x) => x.lng != null)"
+          v-if="modelValue && currentPlaceId == null"
+          :label="modelValue.name"
+          :value="CURRENT_PLACE_VALUE"
+          disabled
+        />
+        <el-option
+          v-for="p in selectablePlaces"
           :key="p.id"
           :label="p.name"
           :value="p.id"
@@ -140,7 +158,7 @@ function clear() {
     <div v-if="modelValue" class="coord-line">
       {{ modelValue.lng!.toFixed(5) }}, {{ modelValue.lat!.toFixed(5) }}
     </div>
-    <div v-else class="search-line">
+    <div v-if="!modelValue || allowReselect" class="search-line">
       <el-input
         v-model="keyword"
         size="small"

@@ -5,9 +5,13 @@ html, body, #app {
   padding: 0;
   height: 100%;
   font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
-.app-shell { height: 100vh; display: flex; flex-direction: column; }
+body { overflow-x: hidden; }
+
+.app-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 
 .app-header {
   display: flex;
@@ -22,9 +26,15 @@ html, body, #app {
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; white-space: nowrap; }
 .brand small { font-weight: 400; color: var(--el-text-color-secondary); }
 
-.nav { flex: 1; border-bottom: none !important; }
+.header-right { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.user-chip { display: flex; align-items: center; gap: 6px; }
+.user-name { font-size: 13px; color: var(--el-text-color-primary); white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 
-.app-main { flex: 1; padding: 12px; overflow: hidden; background: #f5f7fa; }
+.nav { flex: 1; border-bottom: none !important; }
+.nav-icon { display: none; }
+.nav-short { display: none; }
+
+.app-main { flex: 1; min-height: 0; padding: 12px; overflow: hidden; background: #f5f7fa; }
 
 .view-shell { height: 100%; display: flex; gap: 12px; }
 .view-side {
@@ -38,6 +48,8 @@ html, body, #app {
 .view-map { flex: 1; min-width: 0; position: relative; }
 .map-box { position: absolute; inset: 0; }
 .map-box .leaflet-container { height: 100%; width: 100%; }
+/* 全屏地图按钮：桌面不显示，移动端在媒体查询中启用 */
+.map-expand-btn { display: none; }
 
 .card { background: #fff; border-radius: 6px; padding: 14px; border: 1px solid var(--el-border-color-lighter); }
 .card-title { font-size: 14px; font-weight: 600; margin: 0 0 10px; color: var(--el-text-color-primary); }
@@ -65,80 +77,434 @@ html, body, #app {
   box-shadow: 0 1px 4px rgba(0,0,0,.2); font-weight: 600; color: #333;
 }
 
+/* 等值线数值标注（贴在线上的小胶囊） */
+.contour-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--cl, #409eff);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(0,0,0,.35);
+  pointer-events: none;
+}
+
+/* 鼠标悬停读数气泡 */
+.hover-tip {
+  position: absolute;
+  z-index: 700;
+  transform: translate(14px, -50%);
+  background: rgba(255,255,255,.97);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12px;
+  line-height: 1.6;
+  box-shadow: 0 2px 10px rgba(0,0,0,.18);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.hover-tip .hover-item { display: flex; align-items: center; gap: 6px; }
+.hover-tip .hover-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.hover-tip-left { transform: translate(calc(-100% - 14px), -50%); }
+
 .demo-banner { padding: 6px 0 0; }
 
 /* ProviderBadge 响应式文案：桌面长文案，移动端短文案 */
 .badge-short { display: none; }
 .badge-long { display: inline; }
 
-/* 非模态对话框（配合地图点选）：包装层穿透点击，仅对话框本体可交互 */
-.el-overlay,
-.el-overlay-dialog {
-  pointer-events: none !important;
-  background: transparent !important;
-}
-.el-overlay .el-dialog,
-.el-overlay-dialog .el-dialog,
-.el-overlay .el-message-box {
-  pointer-events: auto !important;
-}
+/* 非模态对话框（配合地图点选）的点击穿透由 el-dialog 的 modal-penetrable 属性
+   （EP ≥ 2.10.5）负责，不要用全局 .el-overlay 规则兜底——那会连带清掉
+   ElMessageBox 等模态层的遮罩背景。 */
 
-/* ============ 移动端适配（<768px） ============ */
+/* ============ 移动端适配（< 768px） ============ */
 @media (max-width: 768px) {
+  /* --- 1. 表单控件：16px 字号阻止 iOS 聚焦自动放大，40px+ 触控高度 --- */
+  input,
+  textarea,
+  select,
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__input,
+  .el-range-input,
+  .factor-input {
+    font-size: 16px !important;
+  }
+
+  .el-input__wrapper,
+  .el-select__wrapper,
+  .el-date-editor .el-input__wrapper,
+  .el-input-number .el-input__wrapper,
+  .el-select--small .el-select__wrapper,
+  .el-input--small .el-input__wrapper,
+  .el-date-editor--small .el-input__wrapper {
+    min-height: 42px !important;
+    padding: 4px 11px;
+  }
+  .el-input-number { max-width: 100%; }
+  .el-input-number .el-input__inner { height: 32px; }
+  .el-input-number--small { height: auto; }
+  .el-textarea__inner { padding: 8px 11px; }
+  .el-select__selected-item,
+  .el-select__placeholder,
+  .el-select__suffix { font-size: 15px !important; }
+  .el-select-dropdown__item { height: 44px; line-height: 44px; padding: 0 14px; font-size: 15px; }
+
+  .el-button {
+    min-height: 40px !important;
+    min-width: 40px;
+    padding: 8px 14px;
+    font-size: 14px;
+  }
+  .el-button--small { min-height: 38px !important; padding: 7px 12px; font-size: 13px; }
+  .el-button.is-text,
+  .el-button.is-link { padding-left: 10px; padding-right: 10px; }
+  .el-button.is-text .el-icon,
+  .el-button.is-link .el-icon { font-size: 18px; }
+  .el-button + .el-button { margin-left: 8px; }
+
+  .el-checkbox { min-height: 40px; margin-right: 12px; }
+  .el-checkbox__inner { width: 18px; height: 18px; }
+  .el-checkbox__inner::after { left: 6px; top: 2px; height: 9px; width: 4px; }
+  .el-checkbox__label { font-size: 14px; }
+  .el-radio-group { flex-wrap: wrap; }
+  .el-radio-button__inner { padding: 10px 12px !important; font-size: 13px !important; }
+  .el-radio-button--small .el-radio-button__inner { min-height: 38px; display: inline-flex; align-items: center; justify-content: center; }
+  .el-switch { height: 26px; }
+  .el-slider__runway { height: 6px; }
+  .el-slider__button { width: 24px !important; height: 24px !important; }
+  .el-slider__button-wrapper { top: -10px !important; }
+  .el-tag { height: 26px; font-size: 12px; padding: 0 8px; }
+  .el-tag--small { height: 24px; }
+  .el-tag .el-tag__close { width: 18px; height: 18px; font-size: 14px; margin-left: 2px; }
+  .el-tag--small .el-tag__close { width: 16px; height: 16px; }
+
+  button, .el-button, .el-menu-item, .el-checkbox, .el-radio-button, .el-tag,
+  .leaflet-control-zoom a { -webkit-tap-highlight-color: transparent; }
+
+  /* --- 2. 顶部栏只保留品牌 + 数据源，导航改为底部标签栏 --- */
   .app-header {
-    flex-wrap: wrap;
-    height: auto;
-    padding: 8px 12px 0;
-    row-gap: 0;
+    flex-wrap: nowrap;
+    height: 52px !important;
+    padding: 0 12px;
+    gap: 8px;
+    position: relative;
+    z-index: 30;
   }
-  .brand { font-size: 15px; }
-  .app-header > div:last-child {
-    order: 1;
-    margin-left: auto;
-    overflow: hidden;
-  }
-  .app-header > div:last-child .el-tag { height: auto; padding: 2px 6px; font-size: 10px; white-space: nowrap; }
+  .brand { font-size: 16px; gap: 6px; flex: 1; min-width: 0; overflow: hidden; }
+  .brand small { font-size: 12px; }
+  .app-header > div:last-child { margin-left: auto; flex-shrink: 0; }
+  .app-header > div:last-child .el-tag { height: 24px; padding: 0 8px; font-size: 11px; white-space: nowrap; }
+  .header-right { gap: 8px; }
+  .user-name { max-width: 72px; font-size: 12px; }
   .badge-long { display: none; }
   .badge-short { display: inline; }
-  .nav {
-    order: 10;
+  .nav-long { display: none; }
+  .nav-short { display: inline; }
+  .nav-icon { display: block; font-size: 21px; margin: 0; }
+
+  .nav.el-menu--horizontal {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1500;
+    display: flex;
+    height: calc(58px + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: rgba(255, 255, 255, 0.97);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    border-top: 1px solid var(--el-border-color-light);
+    border-bottom: none;
+    box-shadow: 0 -1px 10px rgba(0, 0, 0, 0.06);
+  }
+  .nav.el-menu--horizontal > .el-menu-item {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 58px !important;
+    line-height: normal !important;
+    padding: 6px 0 4px !important;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 11px;
+    border-bottom: none !important;
+  }
+  .nav.el-menu--horizontal > .el-menu-item .nav-label { line-height: 1.1; }
+  .nav.el-menu--horizontal > .el-menu-item.is-active { color: var(--el-color-primary); background: transparent; }
+  .nav.el-menu--horizontal > .el-menu-item.is-active::after { display: none; }
+
+  /* --- 3. 主区域：整页滚动，底部给标签栏留空 --- */
+  .app-main {
+    padding: 8px;
+    padding-bottom: calc(76px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  /* 地图置顶并吸顶：调节下方参数时可随时查看地图 / 地图点选 */
+  .view-shell { flex-direction: column; height: auto; min-height: 0; gap: 8px; }
+  .view-side { width: 100%; overflow: visible; flex: none; gap: 8px; }
+  .view-map {
+    order: -1;
+    flex: none;
+    position: sticky;
+    top: -8px;
+    z-index: 20;
+    height: 40vh;
+    height: 40dvh;
+    min-height: 240px;
+    margin: -8px -8px 0;
+    background: #e5e7eb;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  }
+  .map-box .leaflet-container { height: 100%; }
+  /* 缩放按钮挪到左下角，避开顶部工具栏与提示条，也更贴合拇指操作 */
+  .view-map .leaflet-top.leaflet-left { top: auto; bottom: 12px; }
+  .view-map .leaflet-control-zoom { margin-left: 8px; margin-bottom: 0; }
+  .leaflet-control-zoom a {
+    width: 40px !important;
+    height: 40px !important;
+    line-height: 40px !important;
+    font-size: 20px !important;
+  }
+
+  .map-tip {
+    left: 8px;
+    right: 8px;
+    top: 52px;
+    bottom: auto;
+    max-width: none;
+    font-size: 11px;
+    line-height: 1.5;
+    padding: 6px 9px;
+    pointer-events: none;
+  }
+  .map-tip .el-button { pointer-events: auto; }
+  .map-toolbar { left: 56px !important; right: 56px !important; top: 8px !important; }
+  .map-toolbar .el-select { width: auto !important; flex: 1; min-width: 0; }
+  .map-toolbar .el-select__wrapper,
+  .map-toolbar .el-select--small .el-select__wrapper { min-height: 36px !important; padding-top: 0; padding-bottom: 0; }
+
+  /* 全屏地图按钮 + 展开后的整屏布局 */
+  .map-expand-btn {
+    display: flex;
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 1200;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.96);
+    color: var(--el-text-color-primary);
+    font-size: 19px;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18);
+    -webkit-tap-highlight-color: transparent;
+    cursor: pointer;
+  }
+  .view-map.map-expanded {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    z-index: 1600;
+    box-shadow: none;
+  }
+  .view-map.map-expanded .map-expand-btn {
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(8px + env(safe-area-inset-right));
+  }
+  .view-map.map-expanded .map-toolbar {
+    top: calc(8px + env(safe-area-inset-top)) !important;
+  }
+  .view-map.map-expanded .map-tip {
+    top: calc(52px + env(safe-area-inset-top));
+  }
+  .view-map.map-expanded .legend {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+  .view-map.map-expanded .compare-panel {
+    bottom: calc(8px + env(safe-area-inset-bottom)) !important;
+  }
+  .view-map.map-expanded .leaflet-top.leaflet-left {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .legend {
+    right: 8px;
+    bottom: 8px;
+    padding: 6px 8px;
+    font-size: 11px;
+    max-width: 44vw;
+    max-height: 52% !important;
+    overflow-y: auto;
+  }
+  /* 触屏没有悬停态，避免读数气泡卡住；点按查询照常可用 */
+  .hover-tip { display: none; }
+
+  /* --- 4. 表单布局 --- */
+  .field-row { flex-wrap: wrap; gap: 8px; }
+  .field-label { width: 64px; flex: 0 0 64px; font-size: 13px; }
+  .field-row > .el-input,
+  .field-row > .el-select,
+  .field-row > .el-input-number { max-width: 100%; }
+  /* 日期时间控件单独占一行，避免 16px 字号下被挤压截断 */
+  .field-row > .el-date-editor {
     flex: 1 1 100% !important;
     width: 100% !important;
-    overflow-x: auto;
+    max-width: 100%;
   }
-  .nav .el-menu-item { padding: 0 12px !important; height: 44px; line-height: 44px; }
-  .app-main { overflow-y: auto; padding: 8px; -webkit-overflow-scrolling: touch; }
-
-  /* 侧栏/地图由并排改为上下堆叠 */
-  .view-shell { flex-direction: column; height: auto; min-height: 100%; }
-  .view-side { width: 100%; overflow: visible; flex: none; }
-  .view-map { flex: none; height: 58vh; min-height: 380px; }
-  .map-box .leaflet-container { height: 100%; }
-
-  .map-tip { left: 44px; top: 54px !important; right: 8px; max-width: none; font-size: 12px; padding: 6px 10px; }
-  .map-toolbar { left: 44px !important; right: auto !important; top: 8px !important; }
-  .map-toolbar .el-select { width: 108px !important; }
-  .legend { right: 8px; bottom: 16px; padding: 6px 8px; font-size: 11px; max-width: 42vw; }
-
-  /* 对话框全宽 */
-  .el-dialog { width: 94vw !important; max-width: 94vw !important; margin: 6vh auto 4vh !important; }
-  .el-dialog .el-dialog__body { padding: 12px 14px; max-height: 62vh; overflow-y: auto; }
-
-  .field-row { flex-wrap: wrap; }
-  .field-label { width: 64px; font-size: 12px; }
+  .hint-text { white-space: normal !important; }
   .search-line, .coord-line { padding-left: 72px !important; }
-  .poi-list { left: 72px !important; width: calc(100% - 72px) !important; }
+  .poi-list { left: 0 !important; width: 100% !important; max-height: 260px; }
+  .poi-item { padding: 10px; }
+  .place-picker .field-row .el-select { flex: 1 1 120px; }
+  .place-picker .field-row .el-button { flex-shrink: 0; }
+  .avoid-row { gap: 4px 10px; }
+  .avoid-label { min-width: 40px; }
+  .wp-order-row { padding-left: 72px; }
+  .metric-radio { display: flex; }
+  .metric-radio .el-radio-button { flex: 1; }
+  .metric-radio .el-radio-button__inner { width: 100%; padding: 9px 4px; }
 
-  /* 结果表格横向滚动 */
-  .result-table { overflow-x: auto; }
-  .result-table table { min-width: 640px; }
-  .compare-panel { max-height: 52% !important; padding-bottom: 4px; }
-  .best-banner { font-size: 12px; }
+  /* --- 5. 对话框改为底部弹出，上方留出地图便于点选 --- */
+  .el-overlay-dialog { display: flex; align-items: flex-end; }
+  .el-dialog {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    border-radius: 16px 16px 0 0;
+    max-height: 82vh;
+    max-height: 82dvh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.18);
+  }
+  .el-dialog .el-dialog__header { padding: 16px 16px 6px; }
+  .el-dialog__headerbtn { width: 44px; height: 44px; }
+  .el-dialog__headerbtn .el-dialog__close { font-size: 20px; }
+  .el-dialog .el-dialog__body { padding: 8px 16px !important; max-height: none !important; overflow-y: auto; flex: 1 1 auto; }
+  .el-dialog .el-dialog__footer { padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); }
+  .el-dialog__footer .el-button { min-width: 96px; }
+  .el-dialog.place-dialog,
+  .el-dialog.order-dialog { max-height: 62dvh; }
+  .el-overlay-message-box { display: flex; align-items: center; }
+  .el-message-box { width: calc(100vw - 40px) !important; max-width: 420px; }
 
-  /* 时段系数编辑器换行密度 */
-  .factor-cells { grid-template-columns: repeat(8, 1fr) !important; }
-  .factor-label { width: 36px !important; }
+  /* --- 6. 结果表格 / 对比面板 --- */
+  .compare-panel {
+    inset: auto 8px 8px 8px !important;
+    max-height: 68% !important;
+    z-index: 1100 !important;
+    padding: 8px !important;
+    background: rgba(245, 247, 250, 0.97);
+    border-radius: 12px;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  .compare-map { height: 46vh; height: 46dvh; }
+  .best-banner { font-size: 12px; line-height: 1.6; }
+  .baseline-line { font-size: 11px; }
 
-  .history-label { padding-right: 96px !important; font-size: 12px; }
-  .place-card .place-row { gap: 4px; }
+  /* 对比结果：表格改为卡片，避免横向滚动 */
+  .result-table { overflow: visible !important; background: transparent; box-shadow: none; }
+  .result-table table { display: block !important; width: 100% !important; min-width: 0 !important; }
+  .result-table thead { display: none; }
+  .result-table tbody { display: block; }
+  .result-table tr {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 12px;
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    background: #fff;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  }
+  .result-table tr.best { border-color: var(--el-color-success); }
+  .result-table tr.error { opacity: 0.7; }
+  .result-table td {
+    display: block !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: normal !important;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .result-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 1px;
+    font-size: 10px;
+    line-height: 1.4;
+    font-weight: 400;
+    color: var(--el-text-color-secondary);
+  }
+  .result-table td:first-child {
+    grid-column: 1 / -1;
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding-bottom: 4px !important;
+    border-bottom: 1px dashed var(--el-border-color-lighter) !important;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .result-table td:first-child::before { display: none; }
+  .result-table td:nth-child(9) { grid-column: 1 / -1; }
+  .result-table td:last-child { display: none !important; }
+
+  /* --- 7. 时段系数编辑器：6 列铺开，避免横向挤压 --- */
+  .factor-cells { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; gap: 4px; }
+  .factor-label { width: 32px !important; padding-top: 0; }
+  .factor-cell { gap: 1px; }
+  .factor-input { min-height: 38px; }
+  .factor-hour { font-size: 10px; }
+
+  /* --- 8. 各页细节 --- */
+  .history-label { padding-right: 112px !important; font-size: 13px; }
+  .history-item { padding: 10px 12px; }
+  .history-actions { right: 4px; top: 6px; }
+  .history-actions .el-button { min-width: 56px; }
+  .place-card { padding: 12px; }
+  .place-card .place-row { gap: 6px; }
+  .place-actions .el-button { min-width: 44px; }
+  .order-item .el-checkbox { min-width: 36px; justify-content: center; margin-right: 0; }
+  .settings-shell { height: auto; overflow: visible; max-width: none; padding: 0 0 calc(8px + env(safe-area-inset-bottom)); }
+  .provider-head { flex-wrap: wrap; row-gap: 6px; }
+  .cap-line { flex-wrap: wrap; }
+  .key-row { gap: 8px; }
+  .key-row .field-label { width: 76px; flex: 0 0 76px; }
+  .unit { font-size: 11px; }
+  .focus-tags, .focus-results { margin-left: 0 !important; }
 }
+
+/* 超小屏（iPhone SE 等）再压缩一点底部标签栏与间距 */
+@media (max-width: 360px) {
+  .nav.el-menu--horizontal > .el-menu-item { font-size: 10px; }
+
+  .nav-icon { font-size: 19px; }
+  .field-label { width: 58px; flex: 0 0 58px; font-size: 12px; }
+  .search-line, .coord-line { padding-left: 66px !important; }
+  .brand small { display: none; }
+}
+

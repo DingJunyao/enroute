@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 地点管理：家/公司/商场等常用点的增删改查，地图点选定坐标。 */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Delete, Edit, MapLocation } from '@element-plus/icons-vue'
 import { usePlacesStore } from '../stores/places'
@@ -34,7 +34,7 @@ onMounted(async () => {
       dialog.lat = pos.lat
       pickingFor.value = null
       if (!dialog.name) {
-        dialog.name = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`
+        dialog.name = `${pos.lng.toFixed(5)}, ${pos.lat.toFixed(5)}`
       }
     }
   })
@@ -58,6 +58,22 @@ const markers = computed<OverlaySpec[]>(() =>
 function renderMarkers() {
   mapRef.value?.setOverlays('places', markers.value)
 }
+
+// 对话框里选中的坐标实时上图，避免"只有数字、看不到点"
+const draftMarkers = computed<OverlaySpec[]>(() => {
+  if (!dialog.visible || dialog.lng == null || dialog.lat == null) return []
+  return [
+    {
+      kind: 'marker',
+      group: 'draft',
+      id: 'draft',
+      pos: { lng: dialog.lng, lat: dialog.lat },
+      opts: { label: dialog.id ? '新位置' : '新地点', color: '#f56c6c' },
+    },
+  ]
+})
+
+watch(draftMarkers, (specs) => mapRef.value?.setOverlays('draft', specs), { deep: true })
 
 function openCreate() {
   Object.assign(dialog, { visible: true, id: null, name: '', address: '', notes: '', lng: null, lat: null })
@@ -85,7 +101,7 @@ function startPick() {
   requestPick((lng, lat) => {
     dialog.lng = lng
     dialog.lat = lat
-    if (!dialog.name) dialog.name = `${lat.toFixed(5)}, ${lng.toFixed(5)}`
+    if (!dialog.name) dialog.name = `${lng.toFixed(5)}, ${lat.toFixed(5)}`
   })
 }
 
@@ -174,9 +190,9 @@ async function seedDefaults() {
       :title="dialog.id ? '编辑地点' : '添加地点'"
       width="440px"
       :modal="false"
+      modal-penetrable
       :close-on-click-modal="false"
       class="place-dialog"
-     
     >
       <div class="field-row">
         <span class="field-label">名称</span>

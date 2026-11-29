@@ -33,6 +33,7 @@ def utcnow() -> datetime:
 
 def init_db() -> None:
     from . import models  # noqa: F401 确保模型注册
+    from .migrations import run_migrations
 
     if config.DB_URL.startswith("sqlite:///"):
         import pathlib
@@ -41,6 +42,7 @@ def init_db() -> None:
         if raw and raw != ":memory:":
             pathlib.Path(raw).parent.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(engine)
+    run_migrations()
 
 
 def with_session() -> Session:

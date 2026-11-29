@@ -1,4 +1,4 @@
-"""地点 CRUD 与 POI 搜索代理。"""
+"""地点 CRUD 与 POI 搜索代理。地点按登录用户隔离。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -6,7 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Place
+from ..deps import get_current_user
+from ..models import Place, User
 from ..schemas import PlaceIn
 from ..services import config_service
 from ..services.providers import factory
@@ -15,17 +16,25 @@ from ..services.providers.base import ProviderError
 router = APIRouter(prefix="/api/places", tags=["places"])
 
 
+def _own(db: Session, user: User, place_id: int) -> Place:
+    place = db.get(Place, place_id)
+    if place is None or place.user_id != user.id:
+        raise HTTPException(status_code=404, detail="地点不存在")
+    return place
+
+
 @router.get("")
-def list_places(db: Session = Depends(get_db)):
+def list_places(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Place).where(Place.user_id == user.id).order_by(Place.id))
     return [dict(
         id=p.id, name=p.name, address=p.address, notes=p.notes,
         lng=p.lng, lat=p.lat,
-    ) for p in db.scalars(select(Place).order_by(Place.id))]
+    ) for p in rows]
 
 
 @router.post("")
-def create_place(body: PlaceIn, db: Session = Depends(get_db)):
-    place = Place(name=body.name.strip(), address=body.address.strip(), notes=body.notes,
+def create_place(body: PlaceIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    place = Place(user_id=user.id, name=body.name.strip(), address=body.address.strip(), notes=body.notes,
                   lng=body.lng, lat=body.lat)
     db.add(place)
     db.commit()
@@ -34,10 +43,8 @@ def create_place(body: PlaceIn, db: Session = Depends(get_db)):
 
 
 @router.put("/{place_id}")
-def update_place(place_id: int, body: PlaceIn, db: Session = Depends(get_db)):
-    place = db.get(Place, place_id)
-    if place is None:
-        raise HTTPException(status_code=404, detail="地点不存在")
+def update_place(place_id: int, body: PlaceIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    place = _own(db, user, place_id)
     place.name = body.name.strip()
     place.address = body.address.strip()
     place.notes = body.notes
@@ -48,10 +55,8 @@ def update_place(place_id: int, body: PlaceIn, db: Session = Depends(get_db)):
 
 
 @router.delete("/{place_id}")
-def delete_place(place_id: int, db: Session = Depends(get_db)):
-    place = db.get(Place, place_id)
-    if place is None:
-        raise HTTPException(status_code=404, detail="地点不存在")
+def delete_place(place_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    place = _own(db, user, place_id)
     db.delete(place)
     db.commit()
     return {"ok": True}
@@ -66,7 +71,7 @@ async def search_places(
     provider: str | None = None,
     db: Session = Depends(get_db),
 ):
-    """POI 搜索（走所选或默认服务商）。"""
+    """POI 搜索（走所选或默认服务商，凭据为全局配置）。"""
     cfg = config_service.get_providers_cfg(db)
     defaults = config_service.get_defaults(db)
     pid = provider or defaults.get("routing_provider") or "auto"

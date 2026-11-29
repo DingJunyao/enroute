@@ -3,16 +3,42 @@ import type {
   AnalysisFull,
   AnalysisSummary,
   AppConfig,
+  AuthPayload,
+  AuthUser,
+  AvoidOptions,
   CompareResult,
+  InsertContourFull,
+  InsertContourSummary,
   InsertResult,
+  InviteCodeItem,
   JobView,
   Place,
   Policy,
   PoiItem,
   QueryPointResult,
+  RegMode,
+  RegisterInfo,
   RideOrder,
   RouteResult,
 } from '../types'
+
+// ---- auth ----
+export const fetchRegisterInfo = () => client.get<RegisterInfo>('/auth/register-info').then((r) => r.data)
+export const loginApi = (username: string, password: string) =>
+  client.post<AuthPayload>('/auth/login', { username, password }).then((r) => r.data)
+export const registerApi = (username: string, password: string, invite_code?: string) =>
+  client.post<AuthPayload>('/auth/register', { username, password, invite_code }).then((r) => r.data)
+export const logoutApi = () => client.post('/auth/logout').then((r) => r.data)
+export const fetchMe = () => client.get<AuthUser>('/auth/me').then((r) => r.data)
+export const changePasswordApi = (old_password: string, new_password: string) =>
+  client.post('/auth/change-password', { old_password, new_password }).then((r) => r.data)
+export const fetchAuthSettings = () => client.get<{ mode: RegMode }>('/auth/settings').then((r) => r.data)
+export const saveAuthSettings = (mode: RegMode) =>
+  client.put<{ mode: RegMode }>('/auth/settings', { mode }).then((r) => r.data)
+export const listInviteCodes = () => client.get<InviteCodeItem[]>('/auth/invite-codes').then((r) => r.data)
+export const createInviteCodes = (count: number) =>
+  client.post<InviteCodeItem[]>('/auth/invite-codes', { count }).then((r) => r.data)
+export const revokeInviteCode = (id: number) => client.delete(`/auth/invite-codes/${id}`).then((r) => r.data)
 
 // ---- config / settings ----
 export const fetchConfig = () => client.get<AppConfig>('/config').then((r) => r.data)
@@ -44,6 +70,7 @@ export const queryRoute = (body: {
   waypoints?: Array<{ lng: number; lat: number }>
   policy?: Policy
   depart_at?: string | null
+  avoid?: AvoidOptions
   provider?: string
   force?: boolean
 }) => client.post<RouteResult>('/route', body).then((r) => r.data)
@@ -57,7 +84,13 @@ export const deleteAnalysis = (id: number) => client.delete(`/analyses/${id}`).t
 export const recomputeAnalysis = (id: number) =>
   client.post<{ job_id: string }>(`/analyses/${id}/recompute`).then((r) => r.data)
 export const recontourAnalysis = (id: number, levels: { time?: number[]; distance?: number[]; cost?: number[] }) =>
-  client.post<AnalysisFull>(`/analyses/${id}/recontour`, levels).then((r) => r.data)
+  client
+    .post<AnalysisFull>(`/analyses/${id}/recontour`, {
+      time_levels: levels.time,
+      distance_levels: levels.distance,
+      cost_levels: levels.cost,
+    })
+    .then((r) => r.data)
 export const queryAnalysisPoint = (id: number, lng: number, lat: number) =>
   client.get<QueryPointResult>(`/analyses/${id}/query`, { params: { lng, lat } }).then((r) => r.data)
 
@@ -68,6 +101,11 @@ export const startCompare = (body: {
   depart_at?: string | null
   order_ids: number[]
   priority: 'net' | 'extra_time' | 'extra_distance'
+  baseline_policy?: Policy
+  pickup_leg_policy?: Policy
+  final_leg_policy?: Policy
+  order_policies?: Record<string, 'auto' | Policy>
+  avoid?: AvoidOptions
   provider?: string
 }) => client.post<{ job_id: string }>('/compare/jobs', body).then((r) => r.data)
 
@@ -76,8 +114,41 @@ export const startInsert = (body: {
   dest: { name?: string; lng: number; lat: number }
   depart_at?: string | null
   waypoints: Array<{ name?: string; lng: number; lat: number }>
+  policy?: Policy
+  segment_policies?: Policy[]
+  avoid?: AvoidOptions
   provider?: string
 }) => client.post<{ job_id: string }>('/insert/jobs', body).then((r) => r.data)
+
+export const startInsertContour = (body: {
+  origin: { name?: string; lng: number; lat: number }
+  dest: { name?: string; lng: number; lat: number }
+  depart_at?: string | null
+  policy?: Policy
+  resolution?: 'coarse' | 'medium' | 'fine'
+  corridor_ratio?: number | null
+  margin_ratio?: number | null
+  avoid?: AvoidOptions
+  provider?: string
+  force?: boolean
+}) =>
+  client
+    .post<{ cached: boolean; job_id: string | null; contour_id: number | null }>('/insert/contour/jobs', body)
+    .then((r) => r.data)
+export const listInsertContours = () => client.get<InsertContourSummary[]>('/insert-contours').then((r) => r.data)
+export const getInsertContour = (id: number) =>
+  client.get<InsertContourFull>(`/insert-contours/${id}`).then((r) => r.data)
+export const deleteInsertContour = (id: number) => client.delete(`/insert-contours/${id}`).then((r) => r.data)
+export const recomputeInsertContour = (id: number) =>
+  client.post<{ job_id: string }>(`/insert-contours/${id}/recompute`).then((r) => r.data)
+export const recontourInsertContour = (id: number, levels: { time?: number[]; distance?: number[]; cost?: number[] }) =>
+  client
+    .post<InsertContourFull>(`/insert-contours/${id}/recontour`, {
+      time_levels: levels.time,
+      distance_levels: levels.distance,
+      cost_levels: levels.cost,
+    })
+    .then((r) => r.data)
 
 // ---- jobs ----
 export const getJob = <T>(jobId: string) => client.get<JobView<T>>(`/jobs/${jobId}`).then((r) => r.data)

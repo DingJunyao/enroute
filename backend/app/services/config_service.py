@@ -1,4 +1,7 @@
-"""config_kv 读写：providers（各服务商凭据）与 defaults（默认项）、settings（成本/时段）。"""
+"""config_kv 读写：providers（各服务商凭据，全局）与 defaults（默认项，全局）。
+
+settings（成本/时段）已改为每用户独立，存 users.settings，见 get_settings/save_settings。
+"""
 from __future__ import annotations
 
 import sqlalchemy.orm as orm
@@ -19,8 +22,12 @@ DEFAULT_SETTINGS: dict = {
     "vehicle_type": "fuel",
     "consumption_per_100": 7.5,
     "unit_price": 8.0,
+    "cost_dim": "energy",           # energy 仅能耗 | total 全成本（每公里总用车成本）
+    "cost_per_km_total": 1.0,       # 元/km，能耗+维保+折旧+保险等综合
     "toll_price_per_km": 0.45,
     "rideshare_price_per_km": 1.2,
+    "ferry_headway_min": 20,        # 轮渡班次间隔（分钟），0 = 不估算等待
+    "ferry_wait_buffer_min": 5,     # 轮渡额外等待缓冲（分钟）
     "time_factors_weekday": None,   # None = 用 time_model 内置默认
     "time_factors_weekend": None,
 }
@@ -81,18 +88,22 @@ def save_defaults(db: orm.Session, patch: dict) -> dict:
     return current
 
 
-def get_settings(db: orm.Session) -> dict:
+def get_settings(db: orm.Session, user) -> dict:
+    """成本/时段设置为每用户独立（存 users.settings），未登录传 None 用默认值。"""
     merged = dict(DEFAULT_SETTINGS)
-    merged.update({k: v for k, v in get_kv(db, "settings").items() if v is not None})
+    stored = (user.settings if user is not None else None) or {}
+    merged.update({k: v for k, v in stored.items() if v is not None})
     return merged
 
 
-def save_settings(db: orm.Session, patch: dict) -> dict:
-    current = get_settings(db)
+def save_settings(db: orm.Session, user, patch: dict) -> dict:
+    current = get_settings(db, user)
     for k, v in (patch or {}).items():
         if k in DEFAULT_SETTINGS:
             current[k] = v
-    set_kv(db, "settings", current)
+    if user is not None:
+        user.settings = current  # 整体重赋值，避免 JSON 列原地修改不落库
+        db.commit()
     return current
 
 

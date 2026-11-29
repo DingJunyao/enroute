@@ -13,6 +13,9 @@ REALTIME_TTL_S = 300
 NORMAL_TTL_S = 86400
 
 
+CACHE_VERSION = "v5"
+
+
 def cache_key(
     provider_id: str,
     origin: tuple[float, float],
@@ -20,17 +23,24 @@ def cache_key(
     waypoints: list[tuple[float, float]] | None,
     policy: str,
     realtime: bool,
+    include_traffic: bool = False,
+    avoid_tolls: bool = False,
+    avoid_ferry: bool = False,
+    avoid_highway: bool = False,
 ) -> str:
     def fmt(p) -> str:
         return f"{p[0]:.6f},{p[1]:.6f}"
 
     raw = "|".join([
+        CACHE_VERSION,
         provider_id,
         fmt(origin),
         fmt(dest),
         ";".join(fmt(w) for w in (waypoints or [])),
         policy,
         "1" if realtime else "0",
+        "1" if include_traffic else "0",
+        f"a{int(avoid_tolls)}{int(avoid_ferry)}{int(avoid_highway)}",
     ])
     return hashlib.sha1(raw.encode()).hexdigest()
 

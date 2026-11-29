@@ -15,7 +15,8 @@ export function fmtDuration(s: number | null | undefined): string {
 
 export function fmtMoney(v: number | null | undefined, digits = 1): string {
   if (v == null) return '—'
-  return `¥${v.toFixed(digits)}`
+  const sign = v < 0 ? '-' : ''
+  return `${sign}¥${Math.abs(v).toFixed(digits)}`
 }
 
 export function fmtSigned(v: number | null | undefined, digits = 1): string {

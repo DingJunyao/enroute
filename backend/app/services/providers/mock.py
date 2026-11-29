@@ -25,6 +25,10 @@ class MockProvider(BaseProvider):
         waypoints: list[LngLat] | None = None,
         policy: str = "time",
         realtime: bool = False,
+        include_traffic: bool = False,
+        avoid_tolls: bool = False,
+        avoid_ferry: bool = False,
+        avoid_highway: bool = False,
         limiter=None,
     ) -> dict:
         points = [origin] + list(waypoints or []) + [dest]
@@ -33,13 +37,16 @@ class MockProvider(BaseProvider):
         detour = 1.45 if straight < 3000 else (1.30 if straight < 12000 else 1.25)
         if policy == "distance":
             detour = 1.22
+        elif policy == "cost":
+            # 成本优先：绕开收费路段，路程略长
+            detour *= 1.06
         distance_m = straight * detour
         # 静态耗时（不乘时段系数，缩放由路由服务层统一处理）
         duration_s = max(60, round(distance_m / (BASE_SPEED_KMH / 3.6)))
         return {
             "distance_m": int(distance_m),
             "duration_s": duration_s,
-            "toll_yuan": cost_svc.estimate_toll_yuan(distance_m, None),
+            "toll_yuan": 0.0 if policy == "cost" else cost_svc.estimate_toll_yuan(distance_m, None),
             "toll_distance_m": None,
             "path": self._fake_path(points),
             "provider": self.id,
