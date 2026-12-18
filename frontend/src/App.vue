@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, watch } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { Aim, DataLine, Grid, Location, Plus, Setting } from '@element-plus/icons-vue'
+import { Aim, DataLine, Grid, Location, MapLocation, Plus, Setting } from '@element-plus/icons-vue'
 import { SwitchButton } from '@element-plus/icons-vue'
 import { useAuthStore } from './stores/auth'
 import { useConfigStore } from './stores/config'
@@ -41,6 +41,10 @@ watch(() => auth.user?.id, (id) => { if (id) config.fetch() })
         <el-menu-item index="/insert">
           <el-icon class="nav-icon"><Plus /></el-icon>
           <span class="nav-label"><span class="nav-long">插入行程</span><span class="nav-short">插入</span></span>
+        </el-menu-item>
+        <el-menu-item index="/collected">
+          <el-icon class="nav-icon"><MapLocation /></el-icon>
+          <span class="nav-label"><span class="nav-long">订单地图</span><span class="nav-short">地图</span></span>
         </el-menu-item>
         <el-menu-item index="/insert-contour">
           <el-icon class="nav-icon"><Grid /></el-icon>

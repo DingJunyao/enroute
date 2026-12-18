@@ -11,6 +11,7 @@ from .deps import get_current_user
 from .services.providers.base import ProviderError
 from .api import (
     analysis_api,
+    collected_api,
     auth_api,
     common,
     compare_api,
@@ -59,6 +60,7 @@ app.include_router(places_api.router, dependencies=_auth)
 app.include_router(orders_api.router, dependencies=_auth)
 app.include_router(routing_api.router, dependencies=_auth)
 app.include_router(analysis_api.router, dependencies=_auth)
+app.include_router(collected_api.router, dependencies=_auth)
 app.include_router(compare_api.router, dependencies=_auth)
 app.include_router(insert_contour_api.router, dependencies=_auth)
 app.include_router(common.router, dependencies=_auth)

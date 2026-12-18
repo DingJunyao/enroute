@@ -11,6 +11,7 @@ const router = createRouter({
     { path: '/compare', component: () => import('../views/CompareView.vue') },
     { path: '/insert', component: () => import('../views/InsertView.vue') },
     { path: '/insert-contour', component: () => import('../views/InsertContourView.vue') },
+    { path: '/collected', component: () => import('../views/CollectedOrdersView.vue') },
     { path: '/settings', component: () => import('../views/SettingsView.vue') },
   ],
 })

@@ -23,9 +23,9 @@ import {
 } from '../api'
 import type {
   AvoidOptions,
+  ContourItem,
   ContourMetricKey,
   InsertContourResult,
-  InsertContourSample,
   InsertContourSummary,
   Policy,
 } from '../types'
@@ -50,7 +50,13 @@ const avoid = ref<AvoidOptions>({ ...DEFAULT_AVOID })
 const running = ref(false)
 const progress = ref(0)
 const result = ref<InsertContourResult | null>(null)
-const picked = ref<InsertContourSample | null>(null)
+/** 点选的插入点：坐标即点击位置；数值为已存网格的插值估算（与色带同源） */
+interface PickedInsertion {
+  lng: number
+  lat: number
+  delta: Record<ContourMetricKey, number>
+}
+const picked = ref<PickedInsertion | null>(null)
 const history = ref<InsertContourSummary[]>([])
 const currentId = ref<number | null>(null)
 const cachedHit = ref(false)
@@ -203,7 +209,7 @@ const pointMarkers = computed<OverlaySpec[]>(() => {
   if (dest.value?.lng != null) {
     specs.push({ kind: 'marker', group: 'points', id: 'd', pos: { lng: dest.value.lng, lat: dest.value.lat! }, opts: { label: dest.value.name || '终点', color: '#f56c6c' } })
   }
-  if (picked.value?.ok) {
+  if (picked.value) {
     specs.push({ kind: 'marker', group: 'points', id: 'pick', pos: { lng: picked.value.lng, lat: picked.value.lat }, opts: { label: '插入点', color: '#e6a23c' } })
   }
   return specs
@@ -240,7 +246,7 @@ function destinationPoint(o: [number, number], bearing: number, dist: number): [
 }
 
 /** 与后端同款的走廊边界轮廓（等弧长轴点 + 局部切向法向偏移 + 端部收尖） */
-function corridorOutline(): Array<{ lng: number; lat: number }> {
+function corridorOutline(ratioPct: number): Array<{ lng: number; lat: number }> {
   if (origin.value?.lng == null || dest.value?.lng == null) return []
   const o: [number, number] = [origin.value.lng, origin.value.lat!]
   const dd: [number, number] = [dest.value.lng, dest.value.lat!]
@@ -259,7 +265,7 @@ function corridorOutline(): Array<{ lng: number; lat: number }> {
   const cum2: number[] = [0]
   for (let k = 1; k < axis.length; k++) cum2.push(cum2[k - 1] + haversineM(axis[k - 1], axis[k]))
   const total2 = cum2[cum2.length - 1]
-  const halfW = Math.max(1500, total * (corridorPct.value / 100))
+  const halfW = Math.max(1500, total * (ratioPct / 100))
   // 沿扩展轴线均匀取站点，向两侧法向偏移半宽，得到缓冲区轮廓
   const n = 48
   const stations: Array<[number, number]> = []
@@ -278,14 +284,30 @@ function corridorOutline(): Array<{ lng: number; lat: number }> {
     bearingDeg(stations[Math.max(0, k - 1)], stations[Math.min(stations.length - 1, k + 1)]),
   )
   const loop: Array<{ lng: number; lat: number }> = []
+  // 左侧起点→终点、右侧终点→起点，构成简单环（若两侧行进方向相同，
+  // 首尾各出现一条全宽斜线，多边形自交，裁剪和填充都不可靠）
   const pushSide = (dir: 1 | -1) => {
-    for (let k = 0; k < stations.length; k++) {
-      const p = destinationPoint(stations[k], brg[k] + dir * 90, halfW)
+    const n = stations.length
+    for (let k = 0; k < n; k++) {
+      const s = dir === -1 ? k : n - 1 - k
+      const p = destinationPoint(stations[s], brg[s] + dir * 90, halfW)
+      loop.push({ lng: p[0], lat: p[1] })
+    }
+  }
+  // 端部圆帽：真缓冲区在轴线端点是半径 halfW 的半圆，不补帽两端会缺一大块。
+  // 从本侧方位角 +90° 经「远离走廊」一侧扫到对侧（两端统一加 180°）
+  const pushCap = (k: number, fromOff: number) => {
+    const start = brg[k] + fromOff
+    const steps = 12
+    for (let s = 1; s < steps; s++) {
+      const p = destinationPoint(stations[k], start + (180 * s) / steps, halfW)
       loop.push({ lng: p[0], lat: p[1] })
     }
   }
   pushSide(-1)
+  pushCap(stations.length - 1, -90)
   pushSide(1)
+  pushCap(0, 90)
   loop.push(loop[0])
   return loop
 }
@@ -294,7 +316,7 @@ const previewSpecs = computed<OverlaySpec[]>(() => {
   if (origin.value?.lng == null || dest.value?.lng == null) return []
   // 已展示结果且宽度未改动时，色带本身就勾出了走廊，不再重复画预览
   if (result.value && Math.abs(corridorPct.value / 100 - result.value.params.corridor_ratio) < 0.005) return []
-  const loop = corridorOutline()
+  const loop = corridorOutline(corridorPct.value)
   if (loop.length < 4) return []
   return [
     {
@@ -480,6 +502,16 @@ function pointInRing(pt: [number, number], ring: Array<[number, number]>): boole
   return inside
 }
 
+/** 环 A 是否嵌套在环 B 内：多数顶点落在 B 内即算。
+ * 平滑会在走廊边界的值断崖附近产生少量嵌套违例环，单看首顶点会误判归属 */
+function ringInsideRing(ring: Array<[number, number]>, outer: Array<[number, number]>): boolean {
+  let inside = 0
+  for (const p of ring) {
+    if (pointInRing(p, outer)) inside++
+  }
+  return inside * 2 > ring.length
+}
+
 function ringArea(ring: Array<[number, number]>): number {
   let s = 0
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -488,45 +520,13 @@ function ringArea(ring: Array<[number, number]>): number {
   return Math.abs(s / 2)
 }
 
-/** 同档等值线的嵌套分组：值场局部凹陷时同档会出现内环，需作为洞挖空 */
-function groupBandRings(rings: [number, number][][]): Array<{ outer: [number, number][]; holes: [number, number][][] }> {
-  const list = rings
-    .filter((r) => r.length >= 4)
-    .map((r) => ({ r, area: ringArea(r) }))
-    .sort((a, b) => b.area - a.area)
-  const n = list.length
-  const parent: number[] = new Array(n).fill(-1)
-  for (let i = 0; i < n; i++) {
-    let best = -1
-    let bestArea = Infinity
-    for (let j = 0; j < n; j++) {
-      if (j !== i && list[j].area > list[i].area && list[j].area < bestArea && pointInRing(list[i].r[0], list[j].r)) {
-        best = j
-        bestArea = list[j].area
-      }
-    }
-    parent[i] = best
-  }
-  const depth = (i: number): number => (parent[i] === -1 ? 0 : depth(parent[i]) + 1)
-  const groups: Array<{ outer: [number, number][]; holes: [number, number][][] }> = []
-  const groupIdx: number[] = new Array(n).fill(-1)
-  for (let i = 0; i < n; i++) {
-    if (depth(i) % 2 === 0) {
-      groupIdx[i] = groups.length
-      groups.push({ outer: list[i].r, holes: [] })
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    if (depth(i) % 2 === 1 && groupIdx[parent[i]] >= 0) {
-      groups[groupIdx[parent[i]]].holes.push(list[i].r)
-    }
-  }
-  return groups
-}
-
-/** 色带颜色：与可达性一致，按档位序号在色带标尺上取色 */
+/** 色带颜色：谷区占最绿的 0 档，各档位色从 1/n 起向红端铺开，避免与谷区同色 */
 function bandColor(metric: ContourMetricKey, i: number, n: number): string {
-  return rampColor(metric, n <= 1 ? 1 : i / (n - 1))
+  return rampColor(metric, n <= 1 ? 1 : (i + 1) / n)
+}
+/** 谷区（低于最低档，近乎顺路）专用：色带最绿一档 */
+function valleyColor(metric: ContourMetricKey): string {
+  return rampColor(metric, 0)
 }
 
 /** 各指标标注的放射方向：与可达性一致，左右交错减少压字 */
@@ -552,13 +552,80 @@ function pickLabelPoint(ring: Array<[number, number]>, clng: number, clat: numbe
 }
 
 /**
- * 分层设色等高线：从低档到高档**升序**逐层填色。
- * 走廊的值沿路线向外增大，与可达性（值从中心向外增大）方向一致，
- * 但低档环的内部几乎包住整个走廊 —— 若像可达性那样降序画，
- * 最后画的低档环会把高档色带全部盖掉（整片变绿）。升序画时
- * 本档环填「本档及以上」区域、同档内环作洞，高档随后覆盖其内部，
- * 最终可见的正是「相邻两档之间」的色带；谷区（近乎顺路）不着色。
+ * 分层设色等高线：全局嵌套森林算法。
+ * 所有档位的环建一棵包含树（父 = 面积最小且多数顶点包含它的环），
+ * 每个环的色带圈 = 本环内部挖去直接子环 —— 任意位置恰被「最深祖先环」
+ * 一层覆盖，不叠色、不依赖环的嵌套是否规整。
+ * 环的档位沿祖先链判定：进入 high 环（内侧 ≥ 档位值）升到该档，
+ * 进入 low 环（内侧 < 档位值，凹陷）降到该档之下（-1 = 谷区近乎顺路）。
+ * side 由后端按平滑场采样标注；旧数据无标注时回退为原始网格就近采样。
+ * 谷区（近乎顺路）由 low 环自身的填色呈现，不再铺底：走廊偏移轮廓在
+ * 轴线回折处会自交，铺底层在边界/回折区会多涂不该涂的区域。
  */
+interface RingNode {
+  ring: [number, number][]
+  levelIdx: number
+  side: 'high' | 'low'
+  area: number
+  parent: number
+  depth: number
+  band: number
+}
+
+/** 环内代表点：质心优先（鞋形公式），形状怪异质心落环外时依次退化为
+ * 顶点均值、质心-顶点连线中点。与后端 _ring_side 同一套候选逻辑 */
+function ringInteriorPoint(ring: [number, number][]): [number, number] | null {
+  const n = ring.length
+  let area2 = 0
+  let sx = 0
+  let sy = 0
+  for (let i = 0; i < n; i++) {
+    const cross = ring[i][0] * ring[i - 1][1] - ring[i - 1][0] * ring[i][1]
+    area2 += cross
+    sx += (ring[i][0] + ring[i - 1][0]) * cross
+    sy += (ring[i][1] + ring[i - 1][1]) * cross
+  }
+  const centroid: [number, number] = Math.abs(area2) > 1e-18 ? [sx / (3 * area2), sy / (3 * area2)] : ring[0]
+  const vx = ring.reduce((acc, p) => acc + p[0], 0) / n
+  const vy = ring.reduce((acc, p) => acc + p[1], 0) / n
+  const step = Math.max(1, Math.floor(n / 8))
+  const candidates: Array<[number, number]> = [centroid, [vx, vy]]
+  for (let k = 0; k < n; k += step) {
+    candidates.push([(centroid[0] + ring[k][0]) / 2, (centroid[1] + ring[k][1]) / 2])
+  }
+  for (const pt of candidates) {
+    if (pointInRing(pt, ring)) return pt
+  }
+  return null
+}
+
+function ringSideOf(metric: ContourMetricKey, item: ContourItem, idx: number): 'high' | 'low' {
+  if (item.sides && item.sides.length === item.rings.length) return item.sides[idx]
+  const r = result.value
+  if (!r) return 'high'
+  // 兜底：无后端标注的旧存量数据，取环内代表点就近采样原始网格。
+  // 不能用环顶点采样——贴着走廊边界的悬崖环顶点附近是 padding 值，
+  // 会把整个高值区误判成低值区涂成谷区绿
+  const ring = item.rings[idx]
+  const pt = ringInteriorPoint(ring)
+  if (!pt) return 'high'
+  const delta = r.grid.delta[metric]
+  const pos = r.grid.positions
+  const clat = Math.cos((pt[1] * Math.PI) / 180)
+  let best = delta[0][0]
+  let bestD = Infinity
+  for (let j = 0; j < pos.length; j++) {
+    for (let i = 0; i < pos[j].length; i++) {
+      const d = (pos[j][i][0] - pt[0]) ** 2 * clat + (pos[j][i][1] - pt[1]) ** 2
+      if (d < bestD) {
+        bestD = d
+        best = delta[j][i]
+      }
+    }
+  }
+  return best >= item.level ? 'high' : 'low'
+}
+
 function bandSpecs(): OverlaySpec[] {
   if (!result.value) return []
   const metric = displayMetric.value
@@ -567,20 +634,66 @@ function bandSpecs(): OverlaySpec[] {
   const cx = (result.value.origin.lng + result.value.dest.lng) / 2
   const cy = (result.value.origin.lat + result.value.dest.lat) / 2
   const n = items.length
-  const specs: OverlaySpec[] = []
-  items.forEach((item, i) => {
-    const color = bandColor(metric, i, n)
-    groupBandRings(item.rings).forEach((g, gi) => {
-      specs.push({
-        kind: 'polygon',
-        group: 'surface',
-        id: `band-${metric}-${item.level}-${gi}`,
-        points: g.outer.map(([lng, lat]) => ({ lng, lat })),
-        holes: g.holes.map((h) => h.map(([lng, lat]) => ({ lng, lat }))),
-        opts: { color, fillColor: color, fillOpacity: 0.16, weight: 1.2, opacity: 0.55 },
+
+  const nodes: RingNode[] = []
+  items.forEach((item, li) => {
+    item.rings.forEach((ring, ri) => {
+      if (ring.length < 4) return
+      nodes.push({
+        ring, levelIdx: li, side: ringSideOf(metric, item, ri),
+        area: ringArea(ring), parent: -1, depth: 0, band: -1,
       })
     })
-    // 数值标注：取面积最大的环，沿指标专属方向摆放，相邻档左右交错
+  })
+  // 父环 = 面积更大、多数顶点包含它、且面积最小的环
+  for (let i = 0; i < nodes.length; i++) {
+    let best = -1
+    let bestArea = Infinity
+    for (let j = 0; j < nodes.length; j++) {
+      if (j !== i && nodes[j].area > nodes[i].area && nodes[j].area < bestArea && ringInsideRing(nodes[i].ring, nodes[j].ring)) {
+        best = j
+        bestArea = nodes[j].area
+      }
+    }
+    nodes[i].parent = best
+  }
+  const childrenOf: number[][] = nodes.map(() => [])
+  nodes.forEach((nd, i) => {
+    if (nd.parent >= 0) childrenOf[nd.parent].push(i)
+  })
+  const chainOf = (i: number): number[] => {
+    const c: number[] = []
+    for (let k = i; k >= 0; k = nodes[k].parent) c.push(k)
+    return c.reverse()
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const chain = chainOf(i)
+    nodes[i].depth = chain.length - 1
+    let band = -1
+    for (const k of chain) {
+      band = nodes[k].side === 'high' ? nodes[k].levelIdx : nodes[k].levelIdx - 1
+    }
+    nodes[i].band = band
+  }
+
+  const specs: OverlaySpec[] = []
+  // 逐环填色（浅层先画）：本环挖去直接子环，任意位置只被最深环覆盖。
+  // 谷区（近乎顺路）= band 为 -1 的 low 环填色，无需铺底层
+  const order = nodes.map((_, i) => i).sort((a, b) => nodes[a].depth - nodes[b].depth)
+  order.forEach((ni, oi) => {
+    const nd = nodes[ni]
+    const color = nd.band < 0 ? valleyColor(metric) : bandColor(metric, nd.band, n)
+    specs.push({
+      kind: 'polygon',
+      group: 'surface',
+      id: `band-${metric}-${items[nd.levelIdx].level}-${oi}`,
+      points: nd.ring.map(([lng, lat]) => ({ lng, lat })),
+      holes: childrenOf[ni].map((c) => nodes[c].ring.map(([lng, lat]) => ({ lng, lat }))),
+      opts: { color, fillColor: color, fillOpacity: 0.3, weight: 1.2, opacity: 0.55 },
+    })
+  })
+  // 数值标注：每档取面积最大的环，沿指标专属方向摆放，相邻档左右交错
+  items.forEach((item, i) => {
     const labelRing = [...item.rings].sort((a, b) => ringArea(b) - ringArea(a))[0]
     if (labelRing && labelRing.length >= 4) {
       const bearing = LABEL_BEARING[metric] + (i % 2 === 0 ? -14 : 14)
@@ -590,7 +703,7 @@ function bandSpecs(): OverlaySpec[] {
         group: 'surface',
         id: `iso-lbl-${metric}-${item.level}`,
         pos: { lng, lat },
-        opts: { text: fmtLevel(metric, item.level), color },
+        opts: { text: fmtLevel(metric, item.level), color: bandColor(metric, i, n) },
       })
     }
   })
@@ -637,59 +750,50 @@ watch(displayMetric, (m) => {
   if (result.value) renderSurface()
 })
 
-// ---- 地图交互：悬停读数 / 点选候选 ----
-function nearestSample(lng: number, lat: number): InsertContourSample | null {
-  if (!result.value) return null
-  const cos = Math.cos((lat * Math.PI) / 180)
-  let best: InsertContourSample | null = null
-  let bestD = Infinity
-  for (const s of result.value.samples) {
-    if (!s.ok) continue
-    const dx = (s.lng - lng) * cos
-    const dy = s.lat - lat
-    const d = dx * dx + dy * dy
-    if (d < bestD) {
-      bestD = d
-      best = s
-    }
+// ---- 地图交互：悬停读数 / 点选插入点 ----
+function onMapClick(lng: number, lat: number) {
+  if (!result.value) return
+  // 只在走廊内生效，与悬停读数的范围一致
+  if (!inCorridor(lng, lat)) return
+  const delta = {} as Record<ContourMetricKey, number>
+  for (const m of METRIC_KEYS) {
+    const v = sampleAt(lng, lat, m)
+    if (v == null) return
+    delta[m] = v
   }
-  return best
+  picked.value = { lng, lat, delta }
 }
 
-/** 光标值落在哪一档区间，并取该色带的颜色（与可达性同款读法） */
+/** 光标值落在哪一档区间，并取该色带的颜色（与地图色带同色） */
 function describeBand(metric: ContourMetricKey, value: number): { text: string; color: string } {
   const levels = displayedLevels(metric)
   const label = METRIC_META[metric].label
   const approx = fmtDelta(metric, value)
   if (!levels.length) return { text: `${label} ${approx}`, color: '#909399' }
   const n = levels.length
-  let lo = 0
-  let hi: number | null = null
-  let idx = 0
-  for (let k = 0; k < n; k++) {
-    if (value <= levels[k]) {
-      hi = levels[k]
-      idx = k
-      break
-    }
-    lo = levels[k]
+  if (value < levels[0]) {
+    return { text: `${label} ≤ ${fmtLevel(metric, levels[0])}（近乎顺路，约 ${approx}）`, color: valleyColor(metric) }
   }
-  const color = bandColor(metric, idx, n)
-  if (hi == null) return { text: `${label} > ${fmtLevel(metric, lo)}（约 ${approx}）`, color }
-  if (lo === 0) return { text: `${label} ≤ ${fmtLevel(metric, hi)}（近乎顺路，约 ${approx}）`, color }
-  return { text: `${label} ${fmtLevel(metric, lo)} ~ ${fmtLevel(metric, hi)}（约 ${approx}）`, color }
-}
-
-function sampleValue(s: InsertContourSample, metric: ContourMetricKey): number {
-  if (metric === 'distance') return s.delta_distance_m!
-  if (metric === 'time') return s.delta_duration_s!
-  return s.delta_cost_yuan!
+  for (let k = 1; k < n; k++) {
+    if (value < levels[k]) {
+      return {
+        text: `${label} ${fmtLevel(metric, levels[k - 1])} ~ ${fmtLevel(metric, levels[k])}（约 ${approx}）`,
+        color: bandColor(metric, k - 1, n),
+      }
+    }
+  }
+  return { text: `${label} > ${fmtLevel(metric, levels[n - 1])}（约 ${approx}）`, color: bandColor(metric, n - 1, n) }
 }
 
 function onHover(pos: { lng: number; lat: number }, pixel: { x: number; y: number }) {
   if (!result.value) return
-  const s = nearestSample(pos.lng, pos.lat)
-  if (!s) {
+  // 走廊外（含网格 bbox 内未采样区）不显示读数
+  if (!inCorridor(pos.lng, pos.lat)) {
+    hoverTip.value = null
+    return
+  }
+  const v = sampleAt(pos.lng, pos.lat, displayMetric.value)
+  if (v == null) {
     hoverTip.value = null
     return
   }
@@ -697,15 +801,221 @@ function onHover(pos: { lng: number; lat: number }, pixel: { x: number; y: numbe
     x: pixel.x,
     y: pixel.y,
     flip: (document.querySelector('.map-box')?.clientWidth ?? 0) - pixel.x < 280,
-    items: [describeBand(displayMetric.value, sampleValue(s, displayMetric.value))],
+    items: [describeBand(displayMetric.value, v)],
   }
 }
 
-function onMapClick(lng: number, lat: number) {
-  if (!result.value) return
-  const s = nearestSample(lng, lat)
-  if (!s) return
-  picked.value = s
+// ---- 悬停取值：与色带同源 ----
+// 色带画的是「已存网格 加密+平滑」后的场，悬停读数必须取同一字段，
+// 否则噪声大的场里最近采样点与脚下的色带能差出好几档。
+// 复刻后端 insert_contour 的 Catmull-Rom 加密 + 二项式平滑，纯本地计算。
+
+interface SmoothGrid {
+  lats: number[]
+  lngs: number[]
+  vals: number[][]
+}
+
+const smoothCache: Partial<Record<ContourMetricKey, SmoothGrid>> = {}
+let smoothCacheResult: InsertContourResult | null = null
+
+function crAt(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p2)))
+}
+
+function smoothFactor(rows: number, cols: number): number {
+  const span = Math.max(rows, cols) - 1
+  if (span <= 0) return 2
+  return Math.max(2, Math.min(18, Math.round(140 / span)))
+}
+
+function upsampleValues(values: number[][], factor: number): number[][] {
+  const rows = values.length
+  const cols = rows ? values[0].length : 0
+  if (rows < 2 || cols < 2) return values
+  const newRows = (rows - 1) * factor + 1
+  const newCols = (cols - 1) * factor + 1
+  const at = (j: number, i: number) => values[Math.min(rows - 1, Math.max(0, j))][Math.min(cols - 1, Math.max(0, i))]
+  const out: number[][] = []
+  for (let jj = 0; jj < newRows; jj++) {
+    const fj = jj / factor
+    const j0 = Math.min(rows - 1, Math.floor(fj))
+    const wj = fj - j0
+    const rowVals: number[] = []
+    for (let ii = 0; ii < newCols; ii++) {
+      const fi = ii / factor
+      const i0 = Math.min(cols - 1, Math.floor(fi))
+      const wi = fi - i0
+      const colVals = [-1, 0, 1, 2].map((m) =>
+        crAt(at(j0 + m, i0 - 1), at(j0 + m, i0), at(j0 + m, i0 + 1), at(j0 + m, i0 + 2), wi),
+      )
+      rowVals.push(crAt(colVals[0], colVals[1], colVals[2], colVals[3], wj))
+    }
+    out.push(rowVals)
+  }
+  return out
+}
+
+function denseSmooth(values: number[][], passes = 2): number[][] {
+  let out = values
+  for (let p = 0; p < passes; p++) {
+    const rows = out.length
+    const cols = rows ? out[0].length : 0
+    if (rows < 3 || cols < 3) return out
+    const nxt: number[][] = []
+    for (let j = 0; j < rows; j++) {
+      const row: number[] = []
+      for (let i = 0; i < cols; i++) {
+        let acc = 0
+        let wsum = 0
+        for (let dj = -1; dj <= 1; dj++) {
+          const wj = dj === 0 ? 1 : 2
+          for (let di = -1; di <= 1; di++) {
+            const wi = di === 0 ? 1 : 2
+            acc += out[Math.min(rows - 1, Math.max(0, j + dj))][Math.min(cols - 1, Math.max(0, i + di))] * wi * wj
+            wsum += wi * wj
+          }
+        }
+        row.push(acc / wsum)
+      }
+      nxt.push(row)
+    }
+    out = nxt
+  }
+  return out
+}
+
+// ---- 走廊内判定：点到「扩展轴线」的距离 ≤ 半宽，与后端 _build_corridor 同款 ----
+// 不用偏移轮廓多边形判定：轴线回折时偏移轮廓会自交，点归属不可靠
+interface AxisGeom {
+  center: [number, number]
+  pts: Array<[number, number]>
+  halfW: number
+}
+let axisCache: { result: InsertContourResult; geom: AxisGeom } | null = null
+
+function axisGeom(): AxisGeom | null {
+  const r = result.value
+  if (!r) return null
+  if (axisCache && axisCache.result === r) return axisCache.geom
+  const o: [number, number] = [r.origin.lng, r.origin.lat]
+  const d: [number, number] = [r.dest.lng, r.dest.lat]
+  const dedupe = [o, ...(r.baseline.path.map((p) => [p[0], p[1]] as [number, number])), d].filter(
+    (p, i, arr) => i === 0 || haversineM(arr[i - 1], p) > 1,
+  )
+  if (dedupe.length < 2) return null
+  const cum: number[] = [0]
+  for (let k = 1; k < dedupe.length; k++) cum.push(cum[k - 1] + haversineM(dedupe[k - 1], dedupe[k]))
+  const total = cum[cum.length - 1]
+  const margin = total * (r.params.margin_ratio ?? 0.18)
+  const ext = [...dedupe]
+  if (margin > 0) {
+    const head = destinationPoint(dedupe[0], bearingDeg(dedupe[0], dedupe[1]), -margin)
+    const tail = destinationPoint(
+      dedupe[dedupe.length - 1],
+      bearingDeg(dedupe[dedupe.length - 2], dedupe[dedupe.length - 1]),
+      margin,
+    )
+    ext.unshift(head)
+    ext.push(tail)
+  }
+  const center = ext[Math.floor(ext.length / 2)]
+  const coslat = Math.cos((center[1] * Math.PI) / 180)
+  const pts = ext.map(
+    (p) => [(p[0] - center[0]) * coslat * 110540, (p[1] - center[1]) * 110540] as [number, number],
+  )
+  const geom: AxisGeom = {
+    center,
+    pts,
+    halfW: r.params.half_w_m ?? Math.max(1500, total * (r.params.corridor_ratio ?? 0.35)),
+  }
+  axisCache = { result: r, geom }
+  return geom
+}
+
+function inCorridor(lng: number, lat: number): boolean {
+  const g = axisGeom()
+  if (!g) return false
+  const coslat = Math.cos((g.center[1] * Math.PI) / 180)
+  const px = (lng - g.center[0]) * coslat * 110540
+  const py = (lat - g.center[1]) * 110540
+  let best = Infinity
+  for (let k = 0; k < g.pts.length - 1; k++) {
+    const ax = g.pts[k][0]
+    const ay = g.pts[k][1]
+    const bx = g.pts[k + 1][0]
+    const by = g.pts[k + 1][1]
+    const dx = bx - ax
+    const dy = by - ay
+    const norm = dx * dx + dy * dy
+    const t = norm === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / norm))
+    const d2 = (px - ax - dx * t) ** 2 + (py - ay - dy * t) ** 2
+    if (d2 < best) best = d2
+  }
+  return Math.sqrt(best) <= g.halfW
+}
+
+function smoothedGrid(metric: ContourMetricKey): SmoothGrid | null {
+  const r = result.value
+  if (!r) return null
+  if (smoothCacheResult !== r) {
+    Object.keys(smoothCache).forEach((k) => delete smoothCache[k as ContourMetricKey])
+    smoothCacheResult = r
+  }
+  const hit = smoothCache[metric]
+  if (hit) return hit
+  const delta = r.grid.delta[metric]
+  const pos = r.grid.positions
+  const rows = delta.length
+  const cols = rows ? delta[0].length : 0
+  if (rows < 2 || cols < 2) return null
+  const factor = smoothFactor(rows, cols)
+  const vals = denseSmooth(upsampleValues(delta, factor))
+  // 坐标轴也要展开到加密网格（网格经纬度规则：行随纬度递增、列随经度递增）
+  const rawLats = pos.map((row) => row[0][1])
+  const rawLngs = pos[0].map((p) => p[0])
+  const axis = (raw: number[], count0: number): number[] => {
+    const n0 = raw.length
+    const out: number[] = []
+    for (let jj = 0; jj < (count0 - 1) * factor + 1; jj++) {
+      const fj = Math.min(jj / factor, n0 - 1)
+      const k0 = Math.min(n0 - 1, Math.floor(fj))
+      const k1 = Math.min(n0 - 1, k0 + 1)
+      out.push(raw[k0] + (raw[k1] - raw[k0]) * (fj - k0))
+    }
+    return out
+  }
+  const g: SmoothGrid = { lats: axis(rawLats, rows), lngs: axis(rawLngs, cols), vals }
+  smoothCache[metric] = g
+  return g
+}
+
+/** 光标处的平滑场值（与色带同一数据源）；网格范围外返回 null */
+function sampleAt(lng: number, lat: number, metric: ContourMetricKey): number | null {
+  const g = smoothedGrid(metric)
+  if (!g) return null
+  const locate = (arr: number[], v: number): number => {
+    if (v <= arr[0] || v >= arr[arr.length - 1]) return -1
+    let lo = 0
+    let hi = arr.length - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (arr[mid] <= v) lo = mid
+      else hi = mid
+    }
+    return lo
+  }
+  const j0 = locate(g.lats, lat)
+  const i0 = locate(g.lngs, lng)
+  if (j0 < 0 || i0 < 0) return null
+  const fy = (lat - g.lats[j0]) / (g.lats[j0 + 1] - g.lats[j0])
+  const fx = (lng - g.lngs[i0]) / (g.lngs[i0 + 1] - g.lngs[i0])
+  return (
+    g.vals[j0][i0] * (1 - fx) * (1 - fy) +
+    g.vals[j0][i0 + 1] * fx * (1 - fy) +
+    g.vals[j0 + 1][i0] * (1 - fx) * fy +
+    g.vals[j0 + 1][i0 + 1] * fx * fy
+  )
 }
 
 function clearPick() {
@@ -719,7 +1029,7 @@ const bandLegend = computed(() => {
   const metric = displayMetric.value
   const fmt = (v: number) => fmtLevel(metric, v)
   const rows: Array<{ color: string; label: string }> = [
-    { color: 'transparent', label: `< ${fmt(levels[0])}（近乎顺路）` },
+    { color: valleyColor(metric), label: `< ${fmt(levels[0])}（近乎顺路）` },
   ]
   levels.forEach((lv, i) => {
     const label = i < levels.length - 1 ? `${fmt(lv)} ~ ${fmt(levels[i + 1])}` : `≥ ${fmt(lv)}`
@@ -870,7 +1180,7 @@ function openInInsert() {
           <div v-if="!bandLegend.length" class="hint-text">（代价过于均匀，无分层色带）</div>
         </div>
         <div class="hint-text" style="margin-top: 6px">
-          色带越暖、层数越深表示插入代价越高；不着色的谷区近乎顺路。蓝色实线为直达路线。
+          色带越暖、层数越深表示插入代价越高；最绿的谷区近乎顺路。蓝色实线为直达路线。
         </div>
       </div>
 
@@ -880,6 +1190,7 @@ function openInInsert() {
           <el-button size="small" text :icon="Delete" @click="clearPick">清除</el-button>
         </div>
         <div class="hint-text" style="margin-bottom: 6px">{{ picked.lng.toFixed(5) }}, {{ picked.lat.toFixed(5) }}</div>
+        <div class="hint-text" style="margin-bottom: 6px">数值为已存网格在此点的插值估算，与色带同源；实际花费以「插入行程」计算为准</div>
         <div class="compare-grid">
           <div class="cmp-row head">
             <span></span><span>直达</span><span>插入后</span><span>变化</span>
@@ -887,20 +1198,20 @@ function openInInsert() {
           <div class="cmp-row">
             <span>路程</span>
             <span>{{ fmtDistance(result!.baseline.distance_m) }}</span>
-            <span>{{ fmtDistance(picked.inserted_distance_m!) }}</span>
-            <span class="neg">{{ fmtSigned(picked.delta_distance_m! / 1000, 1) }} km</span>
+            <span>{{ fmtDistance(result!.baseline.distance_m + picked.delta.distance) }}</span>
+            <span class="neg">{{ fmtSigned(picked.delta.distance / 1000, 1) }} km</span>
           </div>
           <div class="cmp-row">
             <span>耗时</span>
             <span>{{ fmtDuration(result!.baseline.duration_s) }}</span>
-            <span>{{ fmtDuration(picked.inserted_duration_s!) }}</span>
-            <span class="neg">{{ fmtSigned(picked.delta_duration_s! / 60, 0) }} 分</span>
+            <span>{{ fmtDuration(result!.baseline.duration_s + picked.delta.time) }}</span>
+            <span class="neg">{{ fmtSigned(picked.delta.time / 60, 0) }} 分</span>
           </div>
           <div class="cmp-row">
             <span>成本</span>
             <span>{{ fmtMoney(result!.baseline.cost_yuan) }}</span>
-            <span>{{ fmtMoney(picked.inserted_cost_yuan!) }}</span>
-            <span class="neg">{{ fmtSigned(picked.delta_cost_yuan!, 1) }} 元</span>
+            <span>{{ fmtMoney(result!.baseline.cost_yuan + picked.delta.cost) }}</span>
+            <span class="neg">{{ fmtSigned(picked.delta.cost, 1) }} 元</span>
           </div>
         </div>
         <el-button size="small" style="width: 100%; margin-top: 8px" @click="openInInsert">
@@ -937,7 +1248,7 @@ function openInInsert() {
       </div>
       <div v-else class="map-tip">
         <b>{{ METRIC_META[displayMetric].label }}</b> 等高线
-        <span class="muted"> · 悬停读数，点击选定候选插入点</span>
+        <span class="muted"> · 悬停读数，点击选定插入点（走廊内生效）</span>
       </div>
       <div
         v-if="hoverTip"

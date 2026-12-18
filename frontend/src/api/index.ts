@@ -20,6 +20,7 @@ import type {
   RegisterInfo,
   RideOrder,
   RouteResult,
+  CollectedData,
 } from '../types'
 
 // ---- auth ----
@@ -59,6 +60,25 @@ export const searchPlaces = (params: { q: string; city?: string; lng?: number; l
 
 // ---- orders ----
 export const listOrders = () => client.get<RideOrder[]>('/orders').then((r) => r.data)
+export const fetchCollectedOrders = () => client.get<CollectedData>('/collected_orders').then((r) => r.data)
+export const runCollectedTask = (action: string, params: Record<string, unknown> = {}) =>
+  client.post<{ ok: boolean; action: string; pid: number }>('/collected/run', { action, params }).then((r) => r.data)
+export const collectedTaskStatus = () =>
+  client.get<{ running: boolean; action: string | null; started: string | null; lines: string[]; exit: number | null }>(
+    '/collected/status',
+  ).then((r) => r.data)
+export const stopCollectedTask = () => client.post<{ ok: boolean }>('/collected/stop').then((r) => r.data)
+/** 报告需要登录令牌：用 axios 下载成 blob（直接开新标签的裸导航不带 Authorization，会 401） */
+export const fetchCollectedReportBlob = () =>
+  client.get('/collected/report', { responseType: 'blob' }).then((r) => r.data as Blob)
+/** 核对页同上（图片已内嵌 base64，blob iframe 里相对路径不可用） */
+export const fetchCollectedAuditBlob = () =>
+  client.get('/collected/audit', { responseType: 'blob' }).then((r) => r.data as Blob)
+export const collectedOrdersApiUrl = '/api/collected_orders'
+export const blockCollectedOrder = (id: number, blocked: boolean) =>
+  client.post<{ ok: boolean }>('/collected/block', { id, blocked }).then((r) => r.data)
+export const overrideCollectedOrder = (body: { id: number; side: string; lng: number; lat: number; name: string }) =>
+  client.post<{ ok: boolean }>('/collected/override', body).then((r) => r.data)
 export const createOrder = (data: Partial<RideOrder>) => client.post<{ id: number }>('/orders', data).then((r) => r.data)
 export const updateOrder = (id: number, data: Partial<RideOrder>) => client.put(`/orders/${id}`, data).then((r) => r.data)
 export const deleteOrder = (id: number) => client.delete(`/orders/${id}`).then((r) => r.data)

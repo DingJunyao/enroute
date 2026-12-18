@@ -133,6 +133,8 @@ export interface Sample {
 export interface ContourItem {
   level: number
   rings: [number, number][][]
+  /** 每个环内侧是高值区还是低值区（后端按平滑场采样标注；旧结果可能缺省） */
+  sides?: Array<'high' | 'low'>
 }
 
 export interface FocusResult {
@@ -507,4 +509,42 @@ export interface InviteCodeItem {
   created_at: string | null
   used_by: number | null
   used_at: string | null
+}
+
+
+/** order_watch 采集的订单（实验：地理编码 + 地图可视化） */
+export interface CollectedOrder {
+  id: number
+  platform: string
+  sources: string[]
+  source?: string
+  depart_start: string
+  depart_end?: string
+  origin: string
+  dest: string
+  origin_district?: string
+  dest_district?: string
+  price_yuan?: number
+  price2_yuan?: number
+  bonus_yuan?: number
+  seat?: string
+  match_pct?: number
+  order_mileage_km?: number
+  pickup?: { lng: number; lat: number; poi_name?: string; district?: string }
+  dropoff?: { lng: number; lat: number; poi_name?: string; district?: string }
+  route?: [number, number][] | null
+  blocked?: boolean
+  first_seen?: string
+  last_seen?: string
+  seen_count?: number
+}
+
+export interface CollectedData {
+  generated_at: string | null
+  total_in_db: number
+  geo_ok: number
+  routed: number
+  /** 交通枢纽（火车站/客运站/汽车站/机场），供「屏蔽枢纽附近订单」用 */
+  hubs?: { name: string; city: string; lng: number; lat: number }[]
+  orders: CollectedOrder[]
 }

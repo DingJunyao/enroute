@@ -71,7 +71,10 @@ async def search_places(
     provider: str | None = None,
     db: Session = Depends(get_db),
 ):
-    """POI 搜索（走所选或默认服务商，凭据为全局配置）。"""
+    """POI 搜索（走所选或默认服务商，凭据为全局配置）。
+
+    city 省略 → 用全局默认城市；city="全国" → 不限城市全国搜
+    （采集订单重定位时地点可能在外市，默认城市限定会搜出错误的同城同名点）。"""
     cfg = config_service.get_providers_cfg(db)
     defaults = config_service.get_defaults(db)
     pid = provider or defaults.get("routing_provider") or "auto"
@@ -81,6 +84,8 @@ async def search_places(
         raise HTTPException(status_code=400, detail=str(exc))
     if not p.capabilities.poi_search:
         raise HTTPException(status_code=400, detail=f"{p.label} 不支持 POI 搜索")
+    if city is not None and city.strip() in ("", "全国"):
+        city = None
     try:
         results = await p.poi_search(q, city=city or defaults.get("city") or None,
                                      near=(lng, lat) if (lng is not None and lat is not None) else None)
