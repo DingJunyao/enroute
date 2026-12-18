@@ -35,6 +35,7 @@ class AmapProvider(BaseProvider):
 
     # 成本优先用 strategy=1「费用优先（不走收费路段的最快路线）」。
     # 36「少收费」仍可能选收费轮渡；1 会优先给出低收费/免收费路线。
+    # 1 实测仍可能带小额收费（绕城/隧道段），由 _cost_free_alternative 兜底换 35。
     STRATEGY = {"time": 32, "distance": 2, "cost": 1, "realtime": 33}
     STRATEGY_LABELS = {
         1: "费用优先",
@@ -73,6 +74,22 @@ class AmapProvider(BaseProvider):
         requested = {"tolls": bool(avoid_tolls), "ferry": bool(avoid_ferry), "highway": bool(avoid_highway)}
 
         if not any(requested.values()):
+            if policy == "cost" and primary.get("has_toll"):
+                free = await self._cost_free_alternative(
+                    origin, dest, waypoints, primary, want_traffic, realtime, limiter
+                )
+                if free is not None:
+                    # 替换过程记入 avoid 元数据：selected=35 免费、primary=原费用优先，
+                    # 前端「避让」面板能看到替代方案与代价
+                    req_eff = {"tolls": True, "ferry": False, "highway": False}
+                    candidates = []
+                    for r in (primary, free):
+                        item = self._route_summary(r)
+                        item["satisfied"] = self._satisfaction(r, req_eff)
+                        candidates.append(item)
+                    free["avoid"] = self._avoid_meta(req_eff, free, primary, candidates)
+                    free["avoided_ferry"] = False
+                    return free
             primary["avoid"] = self._avoid_meta(requested, primary, primary, [self._route_summary(primary)])
             primary["avoided_ferry"] = False
             return primary
@@ -129,6 +146,32 @@ class AmapProvider(BaseProvider):
             and not meta["selected_is_primary"]
         )
         return selected
+
+    async def _cost_free_alternative(
+        self,
+        origin: LngLat,
+        dest: LngLat,
+        waypoints: list[LngLat] | None,
+        primary: dict,
+        want_traffic: bool,
+        realtime: bool,
+        limiter: asyncio.Semaphore | None,
+    ) -> dict | None:
+        """成本优先兜底：strategy=1 实测仍可能带小额收费（绕城/隧道段），
+        补查 strategy=35（不走高速）；免费路线按保守 1 元/km 能耗上限折算，
+        省下的高速费仍够抵多开的里程才换，否则维持原方案。"""
+        toll = float(primary.get("toll_yuan") or 0.0)
+        try:
+            free = await self._request_driving(
+                origin, dest, waypoints, 35, want_traffic, realtime, limiter
+            )
+        except ProviderError:
+            return None
+        if free.get("has_toll"):
+            return None
+        if int(free.get("distance_m") or 0) - int(primary.get("distance_m") or 0) > toll * 1000:
+            return None
+        return free
 
     def _route_summary(self, route: dict) -> dict:
         strategy = int(route.get("strategy") or 0)

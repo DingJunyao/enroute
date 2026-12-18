@@ -328,22 +328,127 @@ def _smooth_factor(rows: int, cols: int) -> int:
     return max(2, min(18, round(140 / span)))
 
 
+def _point_in_ring(pt: tuple[float, float], ring: list[list[float]]) -> bool:
+    """射线法：点是否在环内。"""
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[i - 1]
+        if (yi > pt[1]) != (yj > pt[1]) and pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi:
+            inside = not inside
+    return inside
+
+
+def _sample_nearest(pt: tuple[float, float], values: list[list[float]], positions: list[list[tuple[float, float]]]) -> float:
+    """取离 pt 最近的密网格节点值（密网格间距远小于环的尺度，就近采样足够）。"""
+    best_v = 0.0
+    best_d = float("inf")
+    for j, row in enumerate(positions):
+        for i, p in enumerate(row):
+            d = (p[0] - pt[0]) ** 2 + (p[1] - pt[1]) ** 2
+            if d < best_d:
+                best_d = d
+                best_v = values[j][i]
+    return best_v
+
+
+def _ring_side(
+    ring: list[list[float]],
+    values: list[list[float]],
+    positions: list[list[tuple[float, float]]],
+    level: float,
+) -> str:
+    """环内侧是高值区（high）还是低值区（low）。
+
+    取环内代表点就近采样平滑场：质心优先，形状怪异（质心落在环外）时
+    依次退化为顶点均值、质心-顶点连线中点。
+    """
+    n = len(ring)
+    area2 = sx = sy = 0.0
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[i - 1]
+        cross = x1 * y2 - x2 * y1
+        area2 += cross
+        sx += (x1 + x2) * cross
+        sy += (y1 + y2) * cross
+    centroid = (sx / (3 * area2), sy / (3 * area2)) if abs(area2) > 1e-18 else ring[0]
+    vx = sum(p[0] for p in ring) / n
+    vy = sum(p[1] for p in ring) / n
+    candidates = [centroid, (vx, vy)]
+    step = max(1, n // 8)
+    candidates.extend(((centroid[0] + ring[k][0]) / 2, (centroid[1] + ring[k][1]) / 2) for k in range(0, n, step))
+    for pt in candidates:
+        if _point_in_ring(pt, ring):
+            return "high" if _sample_nearest(pt, values, positions) >= level else "low"
+    return "high"
+
+
 def _extract_contours(
     grid: list[list[float]],
     positions: list[list[tuple[float, float]]],
     levels: list[float],
     eps: float,
+    inside_mask: list[list[bool]] | None = None,
 ) -> list[dict]:
-    """给定档位（升序，原始单位）在加密网格上提取闭合等值线环。"""
-    factor = _smooth_factor(len(grid), len(grid[0]) if grid else 0)
-    smooth_v, smooth_p = _upsample_rect(grid, positions, factor)
+    """给定档位（升序，原始单位）在加密网格上提取闭合等值线环。
+
+    每个环标注 side：内侧为高值区（high）还是低值区（low）。
+    平滑后的场在走廊边界值断崖附近会出现嵌套违例环，纯几何嵌套无法
+    可靠判定环的角色，用场值采样直接定侧。
+
+    inside_mask：哪些网格节点在走廊内（有真实采样）。走廊外是人为的
+    低值 padding——若不处理，「加密 + 平滑」会把悬崖抹开，边界内侧
+    出现一条假低值带（读数和色带都失真）。做法：插值前把走廊外格子
+    先替换成最近走廊内值（悬崖不再向内拖拽），平滑后再把走廊外重置
+    回 padding（色带止于数据边缘，各档沿边界收口）。
+    """
+    rows = len(grid)
+    cols = len(grid[0]) if rows else 0
+    work = [row[:] for row in grid]
+    pad: float | None = None
+    if inside_mask is not None and rows and cols:
+        inside_vals = [grid[j][i] for j in range(rows) for i in range(cols) if inside_mask[j][i]]
+        if inside_vals:
+            pad = min(inside_vals) - 1.0
+            # 多源 BFS：走廊外格子取最近走廊内格子的值，替代 padding 参与插值
+            from collections import deque
+
+            dist = [[None] * cols for _ in range(rows)]
+            queue: deque[tuple[int, int]] = deque()
+            for j in range(rows):
+                for i in range(cols):
+                    if inside_mask[j][i]:
+                        dist[j][i] = 0
+                        queue.append((j, i))
+            while queue:
+                j, i = queue.popleft()
+                for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    jj, ii = j + dj, i + di
+                    if 0 <= jj < rows and 0 <= ii < cols and dist[jj][ii] is None:
+                        dist[jj][ii] = dist[j][i] + 1
+                        work[jj][ii] = work[j][i]
+                        queue.append((jj, ii))
+
+    factor = _smooth_factor(rows, len(work[0]) if rows else 0)
+    smooth_v, smooth_p = _upsample_rect(work, positions, factor)
     smooth_v = _smooth_dense_grid(smooth_v)
+    if pad is not None:
+        # 平滑后把走廊外密网格重置回 padding，悬崖保持锐利
+        for jj in range(len(smooth_v)):
+            j0 = min(rows - 1, jj // factor)
+            for ii in range(len(smooth_v[jj])):
+                i0 = min(cols - 1, ii // factor)
+                if not inside_mask[j0][i0]:
+                    smooth_v[jj][ii] = pad
     items = []
     for lv in sorted(levels):
         # level 微移避开网格节点值（节点值恰等于 level 时分段退化）
         rings = marching_squares_rect_closed(smooth_v, smooth_p, lv + eps)
         if rings:
-            items.append({"level": lv, "rings": rings})
+            sides = [_ring_side(r, smooth_v, smooth_p, lv) for r in rings]
+            items.append({"level": lv, "rings": rings, "sides": sides})
     return items
 
 
@@ -351,6 +456,13 @@ def _apply_contours(result: dict, levels_map: dict[str, list[float]] | None = No
     """按显式档位（缺省沿用 params.levels）重建 result 内全部指标的等值线。"""
     grid_data = result["grid"]
     positions = [[(p[0], p[1]) for p in row] for row in grid_data["positions"]]
+    rows = len(positions)
+    cols = len(positions[0]) if rows else 0
+    # 走廊内 = 有有效采样的节点；走廊外是 padding，不参与等值线生成
+    inside_mask = [[False] * cols for _ in range(rows)]
+    for s in result.get("samples", []):
+        if s.get("ok") and 0 <= s["j"] < rows and 0 <= s["i"] < cols:
+            inside_mask[s["j"]][s["i"]] = True
     levels_map = levels_map or {}
     for metric in ("distance", "time", "cost"):
         lo, hi = result["params"]["color_range"][metric]
@@ -359,7 +471,7 @@ def _apply_contours(result: dict, levels_map: dict[str, list[float]] | None = No
         levels = sorted(set(explicit)) or result["params"]["levels"].get(metric) or _auto_levels(lo, hi)
         result["params"]["levels"][metric] = [float(x) for x in levels]
         result["contours"][f"{metric}_contours"] = _extract_contours(
-            grid_data["delta"][metric], positions, levels, eps
+            grid_data["delta"][metric], positions, levels, eps, inside_mask
         )
 
 

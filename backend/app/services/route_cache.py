@@ -13,7 +13,7 @@ REALTIME_TTL_S = 300
 NORMAL_TTL_S = 86400
 
 
-CACHE_VERSION = "v5"
+CACHE_VERSION = "v6"  # v6: 成本优先新增免费路线兜底，旧 cost 缓存基线语义已变
 
 
 def cache_key(

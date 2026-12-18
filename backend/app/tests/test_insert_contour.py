@@ -34,6 +34,17 @@ def _dist_to_polyline(pt, path):
     return min(seg_d(a, b) for a, b in zip(path, path[1:]))
 
 
+def point_in_ring(pt, ring):
+    """射线法：点是否在环内（pt/ring 均为 (lng, lat)）。"""
+    inside = False
+    for i in range(len(ring)):
+        xi, yi = ring[i]
+        xj, yj = ring[i - 1]
+        if (yi > pt[1]) != (yj > pt[1]) and pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi:
+            inside = not inside
+    return inside
+
+
 def test_insert_contour_grid_and_deltas():
     res = asyncio.run(
         run_insert_contour(
@@ -177,3 +188,56 @@ def test_insert_contour_medium_shape():
     assert len(res["samples"]) == res["params"]["sample_count"]
     assert res["params"]["half_w_m"] > 0
     assert res["params"]["route_length_m"] > 0
+
+
+def test_extract_contour_rings_have_sides():
+    """每个等值线环带 side 标注：山丘环内侧为 high，凹陷环内侧为 low。"""
+    from app.services.insert_contour import _extract_contours
+
+    n = 12
+    positions = [[(116.0 + i * 0.01, 39.0 + j * 0.01) for i in range(n)] for j in range(n)]
+
+    def run(values):
+        return _extract_contours(values, positions, [5.0], 1e-6)
+
+    # 中心山丘：全部环为 high
+    hill = [[10.0 - 0.6 * (abs(i - 5.5) + abs(j - 5.5)) for i in range(n)] for j in range(n)]
+    items = run(hill)
+    assert items, "山丘场应提取出等值线"
+    assert all(side == "high" for it in items for side in it["sides"])
+
+    # 中心凹陷（四周高、中间低）：会出现 low 环
+    dip = [[0.0 + 0.6 * (abs(i - 5.5) + abs(j - 5.5)) for i in range(n)] for j in range(n)]
+    items = run(dip)
+    assert items, "凹陷场应提取出等值线"
+    assert any(side == "low" for it in items for side in it["sides"])
+
+
+def test_extract_contours_mask_keeps_boundary_values():
+    """走廊外 padding 在插值/平滑前应替换成最近走廊内值：
+    边界内侧格点不因悬崖平滑被拖到档位以下。"""
+    from app.services.insert_contour import _extract_contours
+
+    n = 10
+    positions = [[(116.0 + i * 0.01, 39.0 + j * 0.01) for i in range(n)] for j in range(n)]
+    inside_mask = [[i <= 4 for i in range(n)] for j in range(n)]
+    # 走廊内：cols 0-3 = 10；col 4 = 7（rows 0-2 有个 3 的真实低值凹陷）
+    # 走廊外（cols 5-9）= padding −1
+    grid = [[-100.0] * n for _ in range(n)]
+    for j in range(n):
+        for i in range(4):
+            grid[j][i] = 10.0
+        grid[j][4] = 3.0 if j < 3 else 7.0
+    probe = positions[5][4]  # 走廊边界列上的格点（真实值 7 ≥ 5）
+    probe_out = [positions[5][4][0] + 0.005, positions[5][4][1]]  # 边界列与 padding 列的中点
+
+    rings_masked = _extract_contours(grid, positions, [5.0], 1e-6, inside_mask)
+    assert any(point_in_ring(probe, r) for it in rings_masked for r in it["rings"]), \
+        "带 mask 时边界内侧格点（值 7 ≥ 5）应在等值线内"
+    assert any(point_in_ring(probe_out, r) for it in rings_masked for r in it["rings"]), \
+        "带 mask 时最近值延伸区也在等值线内"
+
+    rings_nomask = _extract_contours(grid, positions, [5.0], 1e-6)
+    # 无 mask 时悬崖被平滑抹开，延伸区被 padding 拖到 5 以下
+    assert not any(point_in_ring(probe_out, r) for it in rings_nomask for r in it["rings"]), \
+        "无 mask 时对照：延伸区格点应被悬崖平滑拖出等值线"
