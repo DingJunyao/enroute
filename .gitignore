@@ -6,6 +6,8 @@ __pycache__/
 
 # 数据与本地配置
 backend/data/
+tools/order_capture/data/
+tools/order_watch/data/
 .env
 
 # 前端

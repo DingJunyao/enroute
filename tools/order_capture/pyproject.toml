@@ -1,0 +1,23 @@
+[project]
+name = "order-capture"
+version = "0.1.0"
+description = "顺风车订单采集统计：iPhone 镜像窗口 + Mac 侧截屏 + 本地 OCR + SQLite"
+requires-python = ">=3.11"
+dependencies = [
+    "rapidocr-onnxruntime>=1.4,<2",
+    "pyobjc-framework-Quartz>=10 ; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10 ; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+order-capture = "order_capture.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pillow>=10"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/order_capture"]
